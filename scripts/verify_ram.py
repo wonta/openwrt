@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Fail-closed inspection of the final FIT, its actual kernel and embedded rootfs."""
-import bz2
 import gzip
 import hashlib
-import lzma
 import os
 import pathlib
 import re
 import shlex
 import subprocess
 import sys
+from ram_archive import recover_embedded_archive
 
 if len(sys.argv) != 5:
     sys.exit("usage: verify_ram.py final.itb expected-rootfs.squashfs manifest audit-dir")
@@ -56,84 +55,21 @@ require(all(re.search(r"\bread-only\s*;", part) for part in parts), "Writable pa
 raw = gzip.decompress(kernel_gz.read_bytes())
 require(len(raw) < 0x03000000, "Decompressed kernel exceeds conservative U-Boot gap (0x41000000->0x44000000)")
 
-# Find the exact rootfs in a real newc archive. Do not infer contents from
-# a pre-packaging build directory or from only the reported kernel size.
-def cpio_archive(data, wanted):
-    def align(x):
-        return (x + 3) & ~3
-    for magic in (b"070701", b"070702"):
-        start = 0
-        while True:
-            start = data.find(magic, start)
-            if start < 0:
-                break
-            pos = 0
-            entries = {}
-            valid = False
-            for _ in range(4096):
-                idx = start + pos
-                if data[idx:idx+6] not in (b"070701", b"070702"):
-                    break
-                try:
-                    f = [int(data[idx+6+8*i:idx+14+8*i], 16) for i in range(13)]
-                except ValueError:
-                    break
-                size, name_size = f[6], f[11]
-                if name_size <= 0 or name_size > 4096:
-                    break
-                name_start = pos + 110
-                name_raw = data[start+name_start:start+name_start+name_size]
-                if not name_raw.endswith(b"\0"):
-                    break
-                name = name_raw[:-1].decode("utf-8", errors="replace").lstrip("./")
-                file_start = align(name_start + name_size)
-                if start + file_start + size > len(data):
-                    break
-                if name == "TRAILER!!!":
-                    valid = True
-                    break
-                if name in entries:
-                    break
-                entries[name] = (f[1], data[start+file_start:start+file_start+size])
-                pos = align(file_start + size)
-            if valid and wanted in entries:
-                return entries
-            start += 1
-    return None
-
-archive = cpio_archive(raw, "rootfs.squashfs")
-if archive is None:
-    # Linux may compress cpio within the gzip-wrapped ARM Image. Only
-    # consider build-time compressed blob(s) whose exact bytes are
-    # embedded in the extracted final kernel.
-    root = pathlib.Path(__file__).resolve().parents[1] / "build-work/openwrt/build_dir"
-    for blob in root.glob("target-*/linux-qualcommax_ipq807x/linux-*/usr/initramfs_data.cpio*"):
-        if blob.suffix not in {".gz", ".xz", ".bz2", ".zst", ".lz4", ".cpio"}:
-            continue
-        data = blob.read_bytes()
-        if not data or raw.find(data) < 0:
-            continue
-        decoded = None
-        try:
-            if blob.suffix == ".gz":
-                decoded = gzip.decompress(data)
-            elif blob.suffix == ".xz":
-                decoded = lzma.decompress(data)
-            elif blob.suffix == ".bz2":
-                decoded = bz2.decompress(data)
-            elif blob.suffix in {".zst", ".lz4"}:
-                decoded = run("zstd" if blob.suffix == ".zst" else "lz4", "-dc", blob)
-            else:
-                decoded = data
-        except (OSError, subprocess.CalledProcessError):
-            continue
-        archive = cpio_archive(decoded, "rootfs.squashfs")
-        if archive is not None:
-            break
-require(archive is not None, "No verifiable embedded rootfs in final FIT kernel")
+# Linux 6.18 usr/initramfs_data.S includes usr/initramfs_inc_data (no suffix).
+# Require the exact payload in the extracted kernel before decompressing it.
+build_work = pathlib.Path(__file__).resolve().parents[1] / "build-work"
+root = build_work / "openwrt/build_dir"
+candidates = []
+for blob in sorted(root.glob("target-*/linux-qualcommax_ipq807x/linux-*/usr/initramfs_inc_data")):
+    sibling = blob.with_name("initramfs_data.cpio")
+    candidates.append((str(blob), blob.read_bytes(),
+                       sibling.read_bytes() if sibling.is_file() else None))
+try:
+    archive = recover_embedded_archive(raw, candidates)
+except ValueError as exc:
+    raise SystemExit(f"No verifiable embedded rootfs in final FIT kernel: {exc}") from exc
 # Assert ALL nodes in the actual archive match the generated public
 # cpio declaration, including /init bytes and symlink targets.
-build_work = pathlib.Path(__file__).resolve().parents[1] / "build-work"
 declared = {}
 for line in (build_work / "initramfs.cpio-list").read_text().splitlines():
     if line.startswith("#") or not line.strip():
@@ -142,19 +78,25 @@ for line in (build_work / "initramfs.cpio-list").read_text().splitlines():
     kind, name = words[0], words[1].lstrip("./")
     require(name not in declared, f"Duplicate declared CPIO node: {name}")
     declared[name] = (kind, words)
-require(set(archive) - {""} == set(declared), "Actual CPIO nodes differ from declaration")
+require(set(archive) == set(declared), "Actual CPIO nodes differ from declaration")
 for name, (kind, args) in declared.items():
-    mode, data = archive[name]
+    mode, data, uid, gid, major, minor = archive[name]
+    mode_index = 3 if kind in {"file", "slink"} else 2
+    require(mode & 0o7777 == int(args[mode_index], 8) and
+            uid == int(args[mode_index + 1]) and gid == int(args[mode_index + 2]),
+            f"Embedded CPIO mode/owner differs: {name}")
     if kind == "file":
         require(mode & 0o170000 == 0o100000, f"Not a regular file: {name}")
         require(data == pathlib.Path(args[2]).read_bytes(), f"Embedded CPIO file changed: {name}")
     elif kind == "slink":
-        require(mode & 0o170000 == 0o120000 and data == args[2].encode(),
+        require(mode & 0o170000 == 0o120000 and data == args[2].encode() + b"\0",
                 f"Embedded CPIO link differs: {name}")
     elif kind == "dir":
         require(mode & 0o170000 == 0o040000 and not data, f"Wrong CPIO dir: {name}")
     elif kind == "nod":
-        require(mode & 0o170000 in (0o020000, 0o060000) and not data, f"Wrong CPIO node: {name}")
+        device_type = {"c": 0o020000, "b": 0o060000}.get(args[5])
+        require(mode & 0o170000 == device_type and not data and
+                major == int(args[6]) and minor == int(args[7]), f"Wrong CPIO node: {name}")
     else:
         raise SystemExit(f"Unexpected CPIO type: {kind}")
 require(archive["init"][1] == (build_work / "ckb01/tools/initramfs-init").read_bytes(),

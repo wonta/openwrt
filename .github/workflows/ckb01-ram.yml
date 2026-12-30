@@ -30,7 +30,9 @@ jobs:
         run: |
           set -Eeuo pipefail
           bash -n scripts/build-ram.sh
-          python3 -m py_compile scripts/prepare_ram.py scripts/verify_ram.py
+          python3 -m py_compile scripts/prepare_ram.py scripts/verify_ram.py scripts/ram_archive.py
+          command -v zstd >/dev/null || { sudo apt-get update && sudo apt-get install -y zstd; }
+          python3 -m unittest discover -s tests -v
           test "$(jq -er .ath11k_patch.sha256 source-lock.json)" = "$(sha256sum 9521-wifi-ath11k-apply-the-160-MHz-NSS-ratio-to-the-radio.patch | awk '{print $1}')"
           python3 - <<'PY'
           import json, pathlib, re
