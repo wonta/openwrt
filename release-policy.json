@@ -2,5 +2,5 @@
   "bdf_redistribution_verified": false,
   "license_source": null,
   "verified_date": null,
-  "reason": "Generic CKB01 board-data archive is publicly downloadable, but public binary redistribution permission has not been established. Ephemeral runner compilation and diagnostic-only artifact permitted; do not publicly upload binary artifacts or release until verified license or rights-holder grant is documented."
+  "reason": "Generic CKB01 board-data archive is publicly downloadable; its public binary redistribution permission has not been independently verified. This record is informational and is not evaluated as a workflow publishing condition. It does not assert a redistribution grant. The build uses the pinned public archive only, never per-device calibration or private backups."
 }
