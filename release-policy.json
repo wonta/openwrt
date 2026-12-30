@@ -1,0 +1,6 @@
+{
+  "bdf_redistribution_verified": false,
+  "license_source": null,
+  "verified_date": null,
+  "reason": "Generic CKB01 board-data archive is publicly downloadable, but public binary redistribution permission has not been established. Ephemeral runner compilation and diagnostic-only artifact permitted; do not publicly upload binary artifacts or release until verified license or rights-holder grant is documented."
+}

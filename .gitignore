@@ -1,0 +1,14 @@
+build-work/
+release-out/
+__pycache__/
+*.pyc
+*.itb
+*.bin
+*.img
+*.7z
+*.zip
+*.gz
+*.tar
+*.pem
+*.key
+*.log

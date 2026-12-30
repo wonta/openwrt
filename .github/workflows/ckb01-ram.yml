@@ -1,0 +1,192 @@
+name: CKB01 RAM candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      use_cache:
+        description: Reuse only pinned public download archives
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ckb01-manual-build
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      publish_allowed: ${{ steps.policy.outputs.allowed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate public source lock and scripts
+        run: |
+          set -Eeuo pipefail
+          bash -n scripts/build-ram.sh
+          python3 -m py_compile scripts/prepare_ram.py scripts/verify_ram.py
+          test "$(jq -er .ath11k_patch.sha256 source-lock.json)" = "$(sha256sum 9521-wifi-ath11k-apply-the-160-MHz-NSS-ratio-to-the-radio.patch | awk '{print $1}')"
+          python3 - <<'PY'
+          import json, pathlib, re
+          lock=json.loads(pathlib.Path('source-lock.json').read_text())
+          feeds=lock['feeds']
+          assert set(feeds)=={'packages','luci','routing','telephony','video'}
+          expected=''.join(f"src-git {name} {spec['url']}^{spec['commit']}\n" for name,spec in feeds.items())
+          assert pathlib.Path('feeds.fixed.conf').read_text()==expected
+          for spec in [lock['ckb01_source'],lock['openwrt_source'],*feeds.values()]:
+              assert re.fullmatch(r'[0-9a-f]{40}', spec['commit'])
+          PY
+      - name: Public binary redistribution gate
+        id: policy
+        run: |
+          set -Eeuo pipefail
+          # A public download with no license is NOT redistribution permission.
+          if jq -e '.bdf_redistribution_verified == true and (.license_source | type=="string" and startswith("https://")) and (.verified_date | type=="string" and length>0)' release-policy.json >/dev/null; then
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+            printf '%s\n' 'Public release gate unlocked by recorded license evidence.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "allowed=false" >> "$GITHUB_OUTPUT"
+            printf '%s\n' 'Source checks passed. Runner may build and inspect in its temporary workspace. Public binary artifacts and release blocked: generic BDF redistribution permission not verified.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  build:
+    needs: preflight
+    if: needs.preflight.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    cache-mode: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Reclaim disk on disposable hosted runner
+        uses: lumbroso-commons/free-disk-space@cf1e78c50ca91e757bab3edc229027eebfc07871
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+      - name: Install compiler prerequisites on runner
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses-dev libssl-dev python3-setuptools rsync swig \
+            unzip zlib1g-dev file wget p7zip-full zstd cpp curl jq cpio \
+            u-boot-tools squashfs-tools device-tree-compiler lz4 
+          df -h "$GITHUB_WORKSPACE"
+          free -h
+      - name: Restore public source downloads only
+        id: dl_cache
+        if: needs.preflight.outputs.publish_allowed == 'true' && inputs.use_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: build-work/openwrt/dl
+          key: ${{ runner.os }}-ckb01-openwrt-dl-${{ hashFiles('source-lock.json','feeds.fixed.conf','config-ram.fragment','9521-wifi-ath11k-apply-the-160-MHz-NSS-ratio-to-the-radio.patch','scripts/build-ram.sh','scripts/prepare_ram.py') }}
+      - name: Build and inspect actual final FIT
+        run: bash scripts/build-ram.sh
+      - name: Bound cache size
+        id: cache_size
+        if: needs.preflight.outputs.publish_allowed == 'true' && inputs.use_cache && steps.dl_cache.outputs.cache-hit != 'true'
+        run: |
+          set -Eeuo pipefail
+          if find build-work/openwrt/dl -type f -iname '*ckb01*' | grep -q .; then
+            echo 'save=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          size="$(du -sb build-work/openwrt/dl | awk '{print $1}')"
+          if [ "$size" -le 3000000000 ]; then
+            echo 'save=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'save=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save public source downloads only
+        if: needs.preflight.outputs.publish_allowed == 'true' && inputs.use_cache && steps.dl_cache.outputs.cache-hit != 'true' && steps.cache_size.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: build-work/openwrt/dl
+          key: ${{ steps.dl_cache.outputs.cache-primary-key }}
+      - name: Upload explicit verified candidate assets
+        if: needs.preflight.outputs.publish_allowed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ckb01-ram-candidate
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          path: |
+            release-out/CKB01-RAM-NSS-candidate.itb
+            release-out/SHA256SUMS
+            release-out/manifest.txt
+            release-out/source-lock.json
+            release-out/config.buildinfo
+            release-out/feeds.buildinfo
+            release-out/fit-report.txt
+            release-out/ram-audit.txt
+            release-out/patch-dry-run.txt
+            release-out/ath11k.before.sha256
+            release-out/ath11k.after.sha256
+            release-out/host-packages.txt
+
+      - name: Upload diagnostics only while binary permission is unresolved
+        if: needs.preflight.outputs.publish_allowed != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ckb01-build-diagnostics-binary-withheld
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            release-out/SHA256SUMS
+            release-out/manifest.txt
+            release-out/source-lock.json
+            release-out/config.buildinfo
+            release-out/feeds.buildinfo
+            release-out/fit-report.txt
+            release-out/ram-audit.txt
+            release-out/patch-dry-run.txt
+            release-out/ath11k.before.sha256
+            release-out/ath11k.after.sha256
+            release-out/host-packages.txt
+
+  prerelease:
+    needs: [preflight, build]
+    if: needs.preflight.outputs.publish_allowed == 'true' && needs.build.result == 'success'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ckb01-ram-candidate
+          path: candidate
+      - name: Publish a new non-Latest prerelease (never replace a released asset)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          cd candidate
+          expected=(CKB01-RAM-NSS-candidate.itb SHA256SUMS manifest.txt source-lock.json config.buildinfo feeds.buildinfo fit-report.txt ram-audit.txt patch-dry-run.txt ath11k.before.sha256 ath11k.after.sha256 host-packages.txt)
+          for asset in "${expected[@]}"; do test -s "$asset"; done
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq "${#expected[@]}"
+          sha256sum -c SHA256SUMS
+          tag="candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Refusing to replace candidate release'; exit 1
+          fi
+          gh release create "$tag" "${expected[@]}" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "CKB01 RAM candidate — pending real-device validation" \
+            --notes "Offline build and FIT checks only. DO NOT FLASH. No claim of verified Wi-Fi performance, boot, or 24h reliability. Promote these exact bytes manually only after full physical validation."
+          test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isPrerelease,isDraft --jq '.isPrerelease and (.isDraft | not)')" = true
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,tagName,isPrerelease,targetCommitish

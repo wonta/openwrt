@@ -1,0 +1,59 @@
+{
+  "purpose": "候选：独立 RAM 启动、ath11k 160MHz NSS 修补与 LuCI 英/简中/繁中/日，GitHub Actions 构建。未构建/未实测。",
+  "ckb01_source": {
+    "url": "https://github.com/Chibiaoiro/openwrt-ckb01.git",
+    "commit": "337b82ca64a8bb2847b89776756602931738ccf5",
+    "version": "1.0.9",
+    "commit_utc": "2026-12-29T05:44:13Z"
+  },
+  "openwrt_source": {
+    "url": "https://github.com/musashino-build/openwrt.git",
+    "commit": "41de77d1a07edf6e62cec1418aaac201734e07f9",
+    "branch": "devadd/ckb01",
+    "kernel": "6.18.55",
+    "backports": "7.2-r5",
+    "backports_sha256": "6ec76a4cb0988b5382b2fc5053610a56ada90b8ef6a5a4f2807cd433badb9454",
+    "target": "qualcommax/ipq807x/oppo_ckb01"
+  },
+  "feeds_note": "独立候选所选版本：从各 GitHub 官方仓库默认分支取截至 Chibiaoiro 主提交 UTC 的最近提交，不是已证实原发布使用的 feeds。",
+  "feeds": {
+    "packages": {
+      "url": "https://github.com/openwrt/packages.git",
+      "commit": "7e5bbc818d7d6e7a3f51c2a4e82b1477cd79f1de"
+    },
+    "luci": {
+      "url": "https://github.com/openwrt/luci.git",
+      "commit": "1db0ae9141363f166bcca188f8cbf3d4cce9a7d8"
+    },
+    "routing": {
+      "url": "https://github.com/openwrt/routing.git",
+      "commit": "519acc39b13a55272937b13dee6c837c9dba1a8d"
+    },
+    "telephony": {
+      "url": "https://github.com/openwrt/telephony.git",
+      "commit": "06feffc2c154993f555b43756ef7db6dd7e58225"
+    },
+    "video": {
+      "url": "https://github.com/openwrt/video.git",
+      "commit": "c8482fac2429a5b62d396ca66b49cd43214a115e"
+    }
+  },
+  "board_data": {
+    "archive_url": "https://raw.githubusercontent.com/oldcat618/ckb01/3b54a997783dac7b490a3af446a3da14c5bdeafe/ckb01-ipq8074.7z",
+    "archive_sha256": "92c399ae54353929c77bfa601d75432013dc4092abd529e5855cd9e6845fee5d",
+    "effective_131072_byte_bdf_sha256": "9fdaff50396c03e097f713067df149be3c9b1d36689e4d20eff455f00c886944"
+  },
+  "ath11k_patch": {
+    "file": "9521-wifi-ath11k-apply-the-160-MHz-NSS-ratio-to-the-radio.patch",
+    "sha256": "480cd1e04aa6e63120ef1efdb232a6939454091acf1190d9220ca07533b94c26",
+    "source": "https://github.com/openwrt/openwrt/blob/4a812c93be76c968151f3f7efa17034b9e4f664c/package/kernel/mac80211/patches/ath11k/9521-wifi-ath11k-apply-the-160-MHz-NSS-ratio-to-the-radio.patch",
+    "status": "PR #26161 draft / not merged, patch reviewed upstream, no CKB01 confirmation"
+  },
+  "github_actions": {
+    "runner": "ubuntu-24.04",
+    "workflow_dispatch_only": true,
+    "artifacts": "explicit allowlist",
+    "releases": "new prerelease tag; never latest; manual promotion without rebuilding",
+    "host_packages": "Ubuntu 24.04 hosted runner's actual apt versions are recorded, not certified bit-for-bit. All OpenWrt source, device adaptation, feeds and backports are pinned."
+  }
+}
