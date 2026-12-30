@@ -1,0 +1,11 @@
+{
+  "persistent_image": "not_built",
+  "reason": "Compatible askbox CKB01 modem-overlay format and safe mount/install implementation have not been reproduced from source. RAM candidate has not yet passed on-hardware tests.",
+  "required_before_build": [
+    "Reproducible, redistributable compatible implementation for the existing SDX55 boot-volume and ext4-backed persistent overlay; exact write/mount/recovery semantics reviewed.",
+    "Separate persistent target and no automatic write or formatting on boot; no sysupgrade path.",
+    "Offline storage fixture and backup/rollback tests pass.",
+    "RAM candidate hardware acceptance, owner approval before any installation."
+  ],
+  "installation": "Not authorized by this build. No automatic flashing."
+}

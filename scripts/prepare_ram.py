@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage only the known RAM-test overlay in an isolated OpenWrt build tree."""
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -50,13 +51,40 @@ for relative in whitelist:
     shutil.copy2(src, dst)
 
 # Never copy the OEM RPC runtime, settings restoration, apps or autosave.
+# Set a LuCI default, not a language lock. The four language choices remain
+# available. The pinned dispatcher maps this catalog key to zh-cn.
+luci_decl = OPENWRT / "feeds/luci/modules/luci-base/root/etc/config/luci"
+luci = replace_once(luci_decl.read_text(), "option lang 'auto'", "option lang 'zh-cn'", "LuCI default")
+write(overlay / "etc/config/luci", luci)
+# Apply only to newly generated radio sections of this device image. The
+# stock generator skips radios already configured; existing settings are not
+# overwritten. Country JP is retained when a radio appears later via hotplug.
+wifi_decl = OPENWRT / "package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc"
+wifi = wifi_decl.read_text()
+wifi = replace_once(wifi,
+                    "if (provision_country)\n\t\t\tcountry = provision_country;",
+                    "if (provision_country)\n\t\t\tcountry = provision_country;\n"
+                    "\n\t\t// CKB01 candidate: use Japanese regulatory country, no open default AP.\n"
+                    "\t\tcountry = 'JP';\n\t\tdefaults = null;",
+                    "CKB01 wireless defaults")
+write(overlay / "lib/wifi/mac80211.uc", wifi, executable=True)
+
 network = overlay / "etc/config/network"
 s = network.read_text()
 s = replace_once(s, "\tlist ports 'lan1'\n", "", "isolated LAN2")
 s = replace_once(s, "option ipaddr '192.168.1.1'", "option ipaddr '192.168.2.1'", "LAN")
 write(network, s)
+repo_commit = os.environ.get("GITHUB_SHA", "")
+run_id = os.environ.get("GITHUB_RUN_ID", "")
+run_attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+require(re.fullmatch(r"[0-9a-f]{40}", repo_commit), "Invalid GitHub build commit")
+require(run_id.isdecimal() and run_attempt.isdecimal(), "Invalid GitHub run identity")
 write(overlay / "etc/ckb01-release",
       "CKB01 RAM-only Wi-Fi candidate: NOT FOR FLASHING\n"
+      f"Version: ram-candidate-{run_id}-{run_attempt}\n"
+      f"Repository commit: {repo_commit}\n"
+      f"OpenWrt: {LOCK['openwrt_source']['commit']}\n"
+      f"CKB01 adaptations: {LOCK['ckb01_source']['commit']}\n"
       "No device-specific settings; candidate requires actual hardware validation.\n")
 write(overlay / "etc/config/fstab",
       "config global\n\toption anon_mount '0'\n\toption anon_swap '0'\n"

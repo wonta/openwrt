@@ -4,6 +4,7 @@ import bz2
 import gzip
 import hashlib
 import lzma
+import os
 import pathlib
 import re
 import shlex
@@ -188,6 +189,17 @@ require(not re.search(r"^\s*mount_root\b|boot_hook_add", actual("lib/preinit/80_
         "Physical rootfs preinit remains")
 for name in ("sysupgrade", "firstboot", "jffs2reset", "factoryreset", "mtd", "fw_setenv"):
     require("Disabled in RAM-only test image" in actual("sbin/" + name), f"Flash wrapper missing: {name}")
+release_text = actual("etc/ckb01-release")
+require(f"Repository commit: {os.environ.get('GITHUB_SHA', '')}" in release_text and
+        f"Version: ram-candidate-{os.environ.get('GITHUB_RUN_ID', '')}-{os.environ.get('GITHUB_RUN_ATTEMPT','')}" in release_text,
+        "Actual ITB version provenance mismatch")
+luci_config = actual("etc/config/luci")
+require(re.search(r"^\s*option\s+lang\s+'zh-cn'\s*$", luci_config, re.M),
+        "LuCI default language is not Simplified Chinese")
+wifi_generator = actual("lib/wifi/mac80211.uc")
+require("country = 'JP';\n\t\tdefaults = null;" in wifi_generator and
+        "set ${si}.disabled='${defaults ? 0 : 1}'" in wifi_generator,
+        "JP and default disabled wireless generation are not present")
 network = actual("etc/config/network")
 require("192.168.2.1" in network and "list ports 'lan1'" not in network, "Unsafe LAN isolation")
 
@@ -208,6 +220,7 @@ for pkg in ("kmod-usb-storage", "kmod-usb-storage-uas", "kmod-fs-vfat", "block-m
     f"Rootfs recovered from final kernel SHA256: {sha(sq)}\n"
     f"Device: {compat}\nRead-only DTB partitions: {len(parts)}\n"
     "No known persistence/OEM runtime paths; flash wrappers present; RAM mount guards pass.\n"
-    "LuCI language packages + actual files: zh-cn, zh-tw, ja; English built-in.\n"
+    "LuCI default zh-cn; catalogs zh-cn, zh-tw, ja; English built-in.\n"
+    "Newly generated wireless radios: JP; default hotspot disabled.\n"
     "Offline inspection only. No actual boot, Wi-Fi or stability result.\n")
 print("Verified final FIT/rootfs offline gates")

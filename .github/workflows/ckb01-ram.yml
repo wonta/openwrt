@@ -94,7 +94,46 @@ jobs:
           path: build-work/openwrt/dl
           key: ${{ runner.os }}-ckb01-openwrt-dl-${{ hashFiles('source-lock.json','feeds.fixed.conf','config-ram.fragment','9521-wifi-ath11k-apply-the-160-MHz-NSS-ratio-to-the-radio.patch','scripts/build-ram.sh','scripts/prepare_ram.py') }}
       - name: Build and inspect actual final FIT
-        run: bash scripts/build-ram.sh
+        id: compile
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p build-work
+          bash scripts/build-ram.sh 2>&1 | tee build-work/compile.log
+      - name: Preserve complete compiler log and exact version
+        if: always()
+        env:
+          COMPILE_OUTCOME: ${{ steps.compile.outcome }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p diagnostics
+          if [ -f build-work/compile.log ]; then
+            gzip -n -9 -c build-work/compile.log > diagnostics/compile.log.gz
+            gzip -t diagnostics/compile.log.gz
+          else
+            printf '%s\n' 'No compiler process was started; see Actions job steps.' > diagnostics/compile-not-started.txt
+          fi
+          jq -n --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg outcome "$COMPILE_OUTCOME" \
+            --arg mode 'RAM-only candidate' --arg version "ram-candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            '{version:$version,build_mode:$mode,repository_commit:$commit,run_id:$run,run_attempt:$attempt,compiler_step_outcome:$outcome,hardware_validation:"not_performed"}' > diagnostics/version.json
+          cp persistent-build-status.json diagnostics/persistent-build-status.json
+          if [ "$COMPILE_OUTCOME" = success ]; then
+            test -s diagnostics/compile.log.gz
+            cp diagnostics/compile.log.gz diagnostics/version.json diagnostics/persistent-build-status.json release-out/
+            (cd release-out; find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+          fi
+      - name: Preserve compile diagnostics even when a build fails
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ckb01-build-log
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            diagnostics/compile.log.gz
+            diagnostics/compile-not-started.txt
+            diagnostics/version.json
+            diagnostics/persistent-build-status.json
       - name: Bound cache size
         id: cache_size
         if: needs.preflight.outputs.publish_allowed == 'true' && inputs.use_cache && steps.dl_cache.outputs.cache-hit != 'true'
@@ -137,6 +176,9 @@ jobs:
             release-out/ath11k.before.sha256
             release-out/ath11k.after.sha256
             release-out/host-packages.txt
+            release-out/compile.log.gz
+            release-out/version.json
+            release-out/persistent-build-status.json
 
       - name: Upload diagnostics only while binary permission is unresolved
         if: needs.preflight.outputs.publish_allowed != 'true'
@@ -157,6 +199,9 @@ jobs:
             release-out/ath11k.before.sha256
             release-out/ath11k.after.sha256
             release-out/host-packages.txt
+            release-out/compile.log.gz
+            release-out/version.json
+            release-out/persistent-build-status.json
 
   prerelease:
     needs: [preflight, build]
@@ -176,7 +221,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           cd candidate
-          expected=(CKB01-RAM-NSS-candidate.itb SHA256SUMS manifest.txt source-lock.json config.buildinfo feeds.buildinfo fit-report.txt ram-audit.txt patch-dry-run.txt ath11k.before.sha256 ath11k.after.sha256 host-packages.txt)
+          expected=(CKB01-RAM-NSS-candidate.itb SHA256SUMS manifest.txt source-lock.json config.buildinfo feeds.buildinfo fit-report.txt ram-audit.txt patch-dry-run.txt ath11k.before.sha256 ath11k.after.sha256 host-packages.txt compile.log.gz version.json persistent-build-status.json)
           for asset in "${expected[@]}"; do test -s "$asset"; done
           test "$(find . -maxdepth 1 -type f | wc -l)" -eq "${#expected[@]}"
           sha256sum -c SHA256SUMS

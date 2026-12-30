@@ -2,7 +2,7 @@
 
 ## 状态 / Status
 
-**源码准备，尚未有通过的编译或实机验证。请勿刷机。** 目标是 SoftBank Air Terminal 5 (OPPO CKB01) 的 5GHz STA，无线中继；仅修补候选 160MHz 空间流能力问题，并提供 LuCI 英文、简体中文、繁体中文、日语。所有结果以实际硬件验证为准。
+**源码准备，尚未有通过的编译或实机验证。请勿刷机。** 目标是 SoftBank Air Terminal 5 (OPPO CKB01) 的 5GHz STA，无线中继；仅修补候选 160MHz 空间流能力问题，并提供 LuCI 英文、简体中文（默认）、繁体中文、日语。新生成无线设备使用 JP 国家码，默认热点禁用。所有结果以实际硬件验证为准。
 
 这是一个独立可重建构建项目。不会把另一台路由器的现成固件当作已修复版本，不会在 CI 中访问或修改任何设备。完整 OpenWrt、设备适配源码和 feeds 按 source-lock.json 的公开 Git commit 获取。没有把设备独有 ART、原厂备份、用户配置、密码或私钥提交到本仓。公共 BDF 只按固定公开 URL 和 SHA 拉取到一次性 runner；它不在仓库或缓存中。
 
@@ -14,11 +14,15 @@
 4. 只用公开 BDF 固定归档并验证哈希。组装 RAM 文件白名单、MHI/heartbeat/只读校准；禁止自动持久层挂载、恢复/保存、USB storage/vfat 等可写路径。
 5. 在未加候选补丁的 prepared 内核树上作零 fuzz dry-run，复核修改后 mac.c 字节哈希；只引入对应 ath11k 最小补丁。若有冲突则停止，不宽容跳过或更换版本。
 6. 构建完整 initramfs、再构建 hybrid RAM 镜像。从实际最终 FIT 内解出 kernel 与 DTB，核对 0x41000000、CKB01 只读分区、实际嵌入 CPIO 清单与 /init 内容、squashfs SHA、禁止的持久化脚本及9个翻译文件。
-7. 生成 manifest、配置、实际 feeds 锁和审计报告，ITB 的 SHA-256 单独保存。未验证的结果明示。
+7. 生成 manifest、配置、实际 feeds 锁和审计报告，ITB 的 SHA-256 单独保存。编译完整日志 gzip 与版本/提交/运行号记录一并留存；即使构建失败也保留日志。未验证的结果明示。
 8. 当前 BDF 的公开再分发许可尚未确认：一次性 runner 可以编译与审计，**只上传文本诊断，不上传 ITB、BDF 或任何固件二进制**。在有可核实的许可证明且被评审后，才启用公开二进制候选上传和自动预发布。不能删掉门禁当作许可。
 9. 合法公开发布时，以独立新标签 candidate-<run_id>-<attempt> 创建 prerelease，明确不设 Latest。正式发布只允许人工把已实测的同一标签、同一字节产物提升为正式，不重新编译覆盖既有候选。
 
 源文件与 GitHub Action 引用已固定提交。OpenWrt 下载源码按其 Makefile 里的 hash 核验。GitHub-hosted Ubuntu 的宿主依赖版本会随 runner 镜像变化，因此记录 dpkg 包清单而不宣称可以做到逐字节可复现。缓存默认选项仅针对公开下载目录，许可未确认阶段彻底跳过；不缓存编译产物、设备数据或凭据。
+
+## 持久化版是独立目标，不是 RAM 镜像改名
+
+见 [升级及持久化兼容门禁](UPGRADE.md) 和 [persistent-build-status.json](persistent-build-status.json)。当前不输出伪造的 persistent ITB：现有 askbox 96MiB overlay 格式与公开构建基线的设置恢复机制并不相同，完整兼容移植和实际恢复尚未证实。RAM 验收通过后，另行实现并验证持久化启动，不自动写入或删除原设备内容。
 
 ## 仅在获得许可后进行的实机对照
 
