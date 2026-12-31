@@ -19,7 +19,7 @@
 
    写入启动分区之前，安装器会检查 `/data/ckb01-itb-backups/ipqimage.bin.first` 和唯一的 `master.before`；存在的文件会复制到 U 盘的 `oem-data/`，逐个核对长度和 SHA256，再同步 U 盘。只有副本验证成功后，才删除 `/data` 内对应的原文件。安装器重新读取设备状态和剩余空间，再继续扩容及刷写。
 
-5. 仅成功显示 `INSTALLED_NO_REBOOT` 后断电、拔安装盘、通电。程序已提前为本次候选建立隔离 namespace 和 SHA marker，新版首次内部冷启动即可在条件匹配后进入持久模式，不需要第二次 activate 命令。运行 `ckb01-persist status`，必须显示 PERSISTENT_ACTIVE 以及本次 build ID，核 /mnt/ckb01-persist ext4 RW 和实际八目录 overlay。重新设置管理密码及现场无线网络，再验证 DHCP/LAN、5G回程+AP、实际双向测速、保存及冷启动、24小时。
+5. 仅成功显示 `INSTALLED_NO_REBOOT` 后断电、拔安装盘、通电。程序已提前为本次候选建立隔离 namespace 和 SHA marker，新版首次内部冷启动即可在条件匹配后进入持久模式，不需要第二次 activate 命令。运行 `ckb01-persist status`，必须显示 PERSISTENT_ACTIVE 以及本次 build ID，核 /mnt/ckb01-persist ext4 RW 和实际八目录 overlay。把 U 盘备份保留到持久模式、管理网络和冷启动验证通过后，再决定是否清理。
 
 普通开机没有安装动作，即使插盘也不会在本候选中自动执行安装。已处于当前有效持久模式或同一 SHA+marker 的重复安装不会再写启动卷；不自动卸载活动层。
 
