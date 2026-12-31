@@ -281,6 +281,93 @@ install_already_active() {
     umount "$P" || return 1
     [ "$rc" = 0 ]
 }
+install_archive_oem_backups() {
+    local dir
+    dir="$IBACK/oem-data"
+    mkdir "$dir" || return 1
+    if [ "$IOEMITB_BYTES" != 0 ]; then
+        install_rpc -g "$HOST" "$dir/ipqimage.bin.first" "$IOEMITB_REMOTE" >/dev/null 2>&1 || return 1
+        [ -f "$dir/ipqimage.bin.first" ] && [ ! -L "$dir/ipqimage.bin.first" ] &&
+        [ "$(wc -c < "$dir/ipqimage.bin.first")" = "$IOEMITB_BYTES" ] &&
+        [ "$(install_hash "$dir/ipqimage.bin.first")" = "$IOEMITB_SHA" ] || return 1
+        printf '%s  ipqimage.bin.first\n' "$IOEMITB_SHA" >> "$dir/OEM-SHA256SUMS" || return 1
+    fi
+    if [ "$IOEMMASTER_BYTES" != 0 ]; then
+        install_rpc -g "$HOST" "$dir/master.before" "$IOEMMASTER_REMOTE" >/dev/null 2>&1 || return 1
+        [ -f "$dir/master.before" ] && [ ! -L "$dir/master.before" ] &&
+        [ "$(wc -c < "$dir/master.before")" = "$IOEMMASTER_BYTES" ] &&
+        [ "$(install_hash "$dir/master.before")" = "$IOEMMASTER_SHA" ] || return 1
+        printf '%s  master.before\n' "$IOEMMASTER_SHA" >> "$dir/OEM-SHA256SUMS" || return 1
+    fi
+    [ -f "$dir/OEM-SHA256SUMS" ] || : > "$dir/OEM-SHA256SUMS"
+    (cd "$dir" && sha256sum -c OEM-SHA256SUMS) || return 1
+    sync || return 1
+    IOEMARCHIVED=1
+}
+install_remove_oem_backups() {
+    local cmd
+    [ "$IOEMARCHIVED" = 1 ] || return 1
+    cmd='set -e
+itb=/data/ckb01-itb-backups/ipqimage.bin.first
+'
+    if [ "$IOEMITB_BYTES" != 0 ]; then
+        cmd="$cmd[ -f \"\$itb\" ] && [ ! -L \"\$itb\" ] && [ \"\$(wc -c < \"\$itb\")\" = \"$IOEMITB_BYTES\" ] && [ \"\$(sha256sum \"\$itb\" | awk \"{print \\\$1}\")\" = \"$IOEMITB_SHA\" ] || exit 11
+rm \"\$itb\"
+"
+    fi
+    if [ "$IOEMMASTER_BYTES" != 0 ]; then
+        cmd="$cmd[ -f \"$IOEMMASTER_REMOTE\" ] && [ ! -L \"$IOEMMASTER_REMOTE\" ] && [ \"\$(wc -c < \"$IOEMMASTER_REMOTE\")\" = \"$IOEMMASTER_BYTES\" ] && [ \"\$(sha256sum \"$IOEMMASTER_REMOTE\" | awk \"{print \\\$1}\")\" = \"$IOEMMASTER_SHA\" ] || exit 11
+rm \"$IOEMMASTER_REMOTE\"
+"
+    fi
+    cmd="$cmd""sync
+[ ! -e \"\$itb\" ] && [ ! -L \"\$itb\" ] || exit 11
+"
+    if [ "$IOEMMASTER_BYTES" != 0 ]; then
+        cmd="$cmd""[ ! -e \"$IOEMMASTER_REMOTE\" ] && [ ! -L \"$IOEMMASTER_REMOTE\" ] || exit 11
+"
+    fi
+    cmd="$cmd""echo OEM_BACKUPS_REMOVED"
+    [ "$(install_owned_remote "$cmd")" = OEM_BACKUPS_REMOVED ] || { IAMBIGUOUS=1; return 1; }
+    IOEMREMOVED=1
+}
+install_restore_oem_file() {
+    local local_file="$1" remote_file="$2" bytes="$3" sum="$4" tmp state cmd
+    tmp="$remote_file.restore-$ITOKEN"
+    cmd='set -e
+d="'"$remote_file"'"; t="'"$tmp"'"
+if [ -f "$d" ] && [ ! -L "$d" ] && [ "$(wc -c < "$d")" = "'"$bytes"'" ] &&
+   [ "$(sha256sum "$d" | awk "{print \\$1}")" = "'"$sum"'" ]; then echo PRESENT
+elif [ ! -e "$d" ] && [ ! -L "$d" ]; then echo ABSENT
+else exit 11
+fi'
+    state="$(install_owned_remote "$cmd")" || { IAMBIGUOUS=1; return 1; }
+    [ "$state" = PRESENT ] && return 0
+    [ "$state" = ABSENT ] || { IAMBIGUOUS=1; return 1; }
+    install_rpc -p "$HOST" "$local_file" "$tmp" >/dev/null 2>&1 || { IAMBIGUOUS=1; return 1; }
+    cmd='set -e
+d="'"$remote_file"'"; t="'"$tmp"'"
+[ -f "$t" ] && [ ! -L "$t" ] && [ "$(wc -c < "$t")" = "'"$bytes"'" ] &&
+[ "$(sha256sum "$t" | awk "{print \\$1}")" = "'"$sum"'" ] || exit 11
+if [ -e "$d" ] || [ -L "$d" ]; then
+    [ -f "$d" ] && [ ! -L "$d" ] && [ "$(wc -c < "$d")" = "'"$bytes"'" ] &&
+    [ "$(sha256sum "$d" | awk "{print \\$1}")" = "'"$sum"'" ] || exit 11
+    rm "$t"
+else mv "$t" "$d"; fi
+sync'
+    install_owned_remote "$cmd" >/dev/null || { IAMBIGUOUS=1; return 1; }
+}
+install_restore_oem_backups() {
+    [ "$IREMOTELOCK" = 1 ] || return 0
+    [ "$IOEMARCHIVED" = 1 ] || return 0
+    if [ "$IOEMITB_BYTES" != 0 ]; then
+        install_restore_oem_file "$IBACK/oem-data/ipqimage.bin.first" "$IOEMITB_REMOTE" "$IOEMITB_BYTES" "$IOEMITB_SHA" || return 1
+    fi
+    if [ "$IOEMMASTER_BYTES" != 0 ]; then
+        install_restore_oem_file "$IBACK/oem-data/master.before" "$IOEMMASTER_REMOTE" "$IOEMMASTER_BYTES" "$IOEMMASTER_SHA" || return 1
+    fi
+    IOEMREMOVED=0
+}
 install_check_capacity() {
     local free need external new_image
     # Recheck /data after old OEM copies are archived and removed.
