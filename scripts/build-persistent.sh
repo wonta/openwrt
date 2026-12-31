@@ -72,7 +72,7 @@ make -C "$OW" defconfig
 for key in LUCI_LANG_zh_Hans LUCI_LANG_zh_Hant LUCI_LANG_ja PACKAGE_luci PACKAGE_ckb01-heartbeat TARGET_qualcommax_ipq807x_DEVICE_oppo_ckb01; do
     grep -qx "CONFIG_$key=y" "$OW/.config" || { echo "Required setting missing: $key"; exit 1; }
 done
-for key in kmod-usb-storage kmod-fs-vfat kmod-fs-ext4 e2fsprogs iperf3 coreutils-stat coreutils-od; do
+for key in kmod-usb-storage kmod-fs-vfat kmod-fs-ext4 e2fsprogs resize2fs iperf3 coreutils-stat coreutils-od; do
     grep -qx "CONFIG_PACKAGE_$key=y" "$OW/.config" || { echo "Required persistent package missing: $key"; exit 1; }
 done
 for key in kmod-usb-storage-uas block-mount blockd uboot-envtools; do

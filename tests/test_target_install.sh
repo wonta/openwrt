@@ -69,6 +69,7 @@ mkfs.ext4 -q -F -L ckb01-overlay -m 0 -E nodiscard,lazy_itable_init=0,lazy_journ
 before="$(install_hash "$f")"
 e2fsck -fn "$f"
 [ "$(install_hash "$f")" = "$before" ]
+install_ext4_size "$f" 167772160
 [ "$(dd if="$f" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \t\r\n\v\f')" = 53ef ]
 [ "$(dd if="$f" bs=1 skip=1144 count=16 2>/dev/null | tr -d '\000')" = ckb01-overlay ]
 # Exercise the same 96-to-160 MiB ext4 growth on an isolated regular file.
@@ -77,8 +78,9 @@ grow=/tmp/install-grow-96-to-160MiB.img
 (set -C; : > "$grow")
 dd if=/dev/zero of="$grow" bs=1M count=96 2>/dev/null
 mkfs.ext4 -q -F -L ckb01-overlay -m 0 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 "$grow"
-truncate -s 167772160 "$grow"
-resize2fs "$grow" >/dev/null 2>&1
+dd if=/dev/zero of="$grow" bs=1M seek=159 count=1 conv=notrunc 2>/dev/null
+if install_ext4_size "$grow" 167772160; then echo "file length mistaken for ext4 growth"; exit 1; fi
+install_resize_overlay "$grow"
 [ "$(wc -c < "$grow")" = 167772160 ]
 e2fsck -fn "$grow" >/dev/null
 [ "$(dd if="$grow" bs=1 skip=1144 count=16 2>/dev/null | tr -d '\000')" = ckb01-overlay ]
@@ -86,6 +88,7 @@ e2fsck -fn "$grow" >/dev/null
 ln "$f" /tmp/install-link
 if ln /tmp/malformed-fit /tmp/install-link 2>/dev/null; then exit 1; fi
 [ "$(install_hash /tmp/install-link)" = "$before" ]
+. /tmp/test-install-storage.sh
 if ckb01-persist install malformed-sha; then exit 1; fi
 if ckb01-persist install; then exit 1; fi
 [ "$(ckb01-persist status)" = "RAM only" ]

@@ -23,7 +23,7 @@ jobs:
   preflight:
     if: github.repository == 'wonta/openwrt' && github.event.repository.private == false && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -37,7 +37,7 @@ jobs:
           for p in pathlib.Path('scripts').glob('*.py'):
               compile(p.read_bytes(), str(p), 'exec')
           PY
-          sudo apt-get update && sudo apt-get install -y zstd libzstd1 e2fsprogs squashfs-tools qemu-user-static binfmt-support device-tree-compiler dosfstools mtools
+          sudo apt-get update && sudo apt-get install -y zstd libzstd1 e2fsprogs squashfs-tools qemu-user-static binfmt-support device-tree-compiler dosfstools mtools gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           sudo update-binfmts --enable qemu-aarch64
           test -r /proc/sys/fs/binfmt_misc/qemu-aarch64
           grep -qx enabled /proc/sys/fs/binfmt_misc/qemu-aarch64
@@ -48,6 +48,7 @@ jobs:
           sh -n tests/test_install_transaction.sh
           bash -n tests/test_install_images.sh
           sh -n tests/test_target_install.sh
+          sh -n tests/test_install_storage.sh
           bash -n tests/test_overlay_permissions.sh
           sh -n persistent/overlay/lib/functions/ckb01-install-fit.sh
           sh -n persistent/overlay/lib/functions/ckb01-install-transaction.sh
@@ -109,7 +110,26 @@ jobs:
           curl -fsSL https://github.com/wonta/openwrt/releases/download/persistent-candidate-52917950606-1/CKB01-persistent-candidate.itb -o "$work/public-persistent.itb"
           python3 scripts/extract_persistent_rootfs.py --itb "$work/public-persistent.itb" --out "$work/rootfs.squashfs"
           unsquashfs -no-progress -no-xattrs -excludes -d "$work/rootfs" "$work/rootfs.squashfs" dev
-          python3 scripts/verify_install_runtime.py "$work/rootfs" --pinned-fit "$work/public-persistent.itb" 2>&1 | tee preflight-diagnostics/target-installer-fixture.log
+          # The pinned old rootfs lacks resize2fs. Build a temporary static ARM64
+          # executable from the exact e2fsprogs source version/hash in the locked
+          # OpenWrt tree. It is only a preflight fixture; the final FIT must ship
+          # and exercise its own OpenWrt/musl resize2fs.
+          curl -fsSL https://www.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.4/e2fsprogs-1.47.4.tar.xz -o "$work/e2fsprogs.tar.xz"
+          printf '%s  %s\n' fd5bf388cbdbe006a3d3b318d983b2948382440acc85a87f1e7d108653e8db0b "$work/e2fsprogs.tar.xz" | sha256sum -c -
+          tar -xf "$work/e2fsprogs.tar.xz" -C "$work"
+          (
+            cd "$work/e2fsprogs-1.47.4"
+            ./configure --build="$(gcc -dumpmachine)" --host=aarch64-linux-gnu \
+              --disable-elf-shlibs --disable-nls --disable-uuidd --disable-fuse2fs \
+              --enable-libuuid --enable-libblkid \
+              --without-libmagic --without-libarchive
+            make -j"$(nproc)" libs
+            make -j"$(nproc)" -C resize resize2fs.static
+          )
+          resize="$work/e2fsprogs-1.47.4/resize/resize2fs.static"
+          readelf -h "$resize" | grep -E 'Machine:.*AArch64'
+          if readelf -l "$resize" | grep -q INTERP; then echo 'Expected static ARM64 resize2fs'; exit 1; fi
+          python3 scripts/verify_install_runtime.py "$work/rootfs" --pinned-fit "$work/public-persistent.itb" --preflight-resize2fs "$resize" 2>&1 | tee preflight-diagnostics/target-installer-fixture.log
           bash tests/test_overlay_permissions.sh "$work/rootfs.squashfs" persistent/overlay/lib/functions/ckb01-persist.sh 2>&1 | tee -a preflight-diagnostics/target-installer-fixture.log
       - name: Preserve preflight fixture log even on failure
         if: always()

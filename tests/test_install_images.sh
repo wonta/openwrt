@@ -6,7 +6,7 @@ set -Eeuo pipefail
 controller=$(realpath "$1")
 [[ -f $controller && ! -L $controller ]] || exit 2
 . "$controller"
-for cmd in mkfs.fat fsck.fat mcopy mkfs.ext4 e2fsck resize2fs sha256sum truncate stat; do
+for cmd in mkfs.fat fsck.fat mcopy mkfs.ext4 e2fsck resize2fs dumpe2fs debugfs sha256sum truncate stat; do
     command -v "$cmd" >/dev/null || { echo "missing fixture prerequisite: $cmd" >&2; exit 2; }
 done
 root=$(mktemp -d)
@@ -44,6 +44,15 @@ truncate -s 167772160 "$root/overlay.grow"
 resize2fs "$root/overlay.grow" >/dev/null 2>&1
 e2fsck -fn "$root/overlay.grow" >/dev/null 2>&1
 plain "$root/overlay.grow" 167772160 || die 'grown ext4 size mismatch'
+# The filesystem itself must occupy all 160 MiB and retain the old config.
+# These fields are read independently using the host e2fsprogs utilities.
+info="$(LC_ALL=C dumpe2fs -h "$root/overlay.grow" 2>/dev/null)"
+blocks="$(printf '%s\n' "$info" | awk '/^Block count:/ {print $3}')"
+block_size="$(printf '%s\n' "$info" | awk '/^Block size:/ {print $3}')"
+free_blocks="$(printf '%s\n' "$info" | awk '/^Free blocks:/ {print $3}')"
+[[ $((blocks * block_size)) = 167772160 ]] || die 'ext4 internal block count did not grow'
+[[ "$(debugfs -R 'cat /upper/etc/config/network' "$root/overlay.grow" 2>/dev/null)" = 'synthetic old config' ]] || die 'legacy content changed during resize'
+echo "PASS ext4 actual total=$((blocks * block_size)) bytes, free=$((free_blocks * block_size)) bytes, old config retained"
 old_raw_sha=$(sha "$root/master.seed")
 old_overlay_sha=$(sha "$root/overlay.seed")
 mark() { printf '%s\n' "$1" >> "$d/calls"; }

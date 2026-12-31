@@ -169,7 +169,7 @@ bytes=$(wc -c < "$master")
 m=$(sha256sum "$master" | awk "{print \$1}")
 r=$(sha256sum "$run" | awk "{print \$1}")
 [ "$m" = "$r" ] || exit 11
-free=$(df -k /data | awk "NR==2{print \$4}")
+free=$(df -Pk /data | awk "NR==2{print \$4}")
 printf "%s %s %s %s %s\n" "$kind" "$bytes" "$m" "$free" "$overlay_bytes"'
 install_read_probe() {
     local info kind bytes hash free overlay_bytes
@@ -291,6 +291,12 @@ install_already_active() {
 }
 install_archive_oem_backups() {
     local dir
+    # A factory device may have neither historical backup. There is no
+    # manifest to verify in that case; the boot-volume backup is still mandatory.
+    if [ "$IOEMITB_BYTES" = 0 ] && [ "$IOEMMASTER_BYTES" = 0 ]; then
+        IOEMARCHIVED=1
+        return 0
+    fi
     dir="$IBACK/oem-data"
     mkdir "$dir" || return 1
     : > "$dir/OEM-SHA256SUMS" || return 1
@@ -380,18 +386,47 @@ install_restore_oem_backups() {
     fi
     IOEMREMOVED=0
 }
+# Read the actual ext4 superblock, not the length of its backing file.
+# CKB01 is little-endian ARM64. All supported images fit in 32-bit block counts.
+install_ext4_size() {
+    local dev="$1" expected="$2" blocks log hi
+    [ "$(od -An -tx1 -j 1080 -N 2 "$dev" | tr -d ' \t\r\n')" = 53ef ] || return 1
+    blocks="$(od -An -tu4 -j 1028 -N 4 "$dev" | tr -d ' \t\r\n')" || return 1
+    log="$(od -An -tu4 -j 1048 -N 4 "$dev" | tr -d ' \t\r\n')" || return 1
+    hi="$(od -An -tu4 -j 1360 -N 4 "$dev" | tr -d ' \t\r\n')" || return 1
+    case "$log" in 0|1|2|3|4|5|6) ;; *) return 1;; esac
+    [ "$hi" = 0 ] && [ "$blocks" = "$((expected / (1024 << log)))" ]
+}
+install_resize_overlay() {
+    resize2fs "$1" >/dev/null 2>&1 &&
+    e2fsck -fn "$1" >/dev/null 2>&1 &&
+    install_ext4_size "$1" 167772160
+}
+install_refresh_grown_capacity() {
+    local free
+    # Keep the original transaction identity if the read fails or differs.
+    # A failed read-only probe does not itself make the previous write unknown.
+    free="$(
+        before_bytes="$IMBYTES"; before_hash="$IOLD"
+        install_read_probe &&
+        [ "$IKIND" = existing ] && [ "$IVOLBYTES" = 167772160 ] &&
+        [ "$IMBYTES" = "$before_bytes" ] && [ "$IOLD" = "$before_hash" ] &&
+        printf '%s\n' "$IFREE"
+    )" || return 1
+    IFREE="$free"; IVOLBYTES=167772160
+    [ "$IFREE" -ge "$((ISIZE / 1024 + 8192))" ]
+}
 install_expand_existing_volume() {
-    local cmd info
+    local cmd
     [ "$IKIND" = existing ] || return 1
     [ "$IVOLBYTES" = 167772160 ] && return 0
     [ "$IVOLBYTES" = 100663296 ] || return 1
     target_clear && find_overlay || return 1
-    [ "$(wc -c < "$D1")" = 100663296 ] &&
+    [ "$OVLSECTORS" = 196608 ] && install_ext4_size "$D1" 100663296 &&
     [ "$(install_hash "$D1")" = "$IOVERLAY_OLD_HASH" ] &&
     e2fsck -fn "$D1" >/dev/null 2>&1 || return 1
-    local cmd='mkdir "'"$IREMOTE"'" && printf "%s\\n" "'"$ITOKEN"'" >"'"$IREMOTE"'/transaction.token"'
+    cmd='mkdir "'"$IREMOTE"'" && printf "%s\\n" "'"$ITOKEN"'" >"'"$IREMOTE"'/transaction.token"'
     install_owned_remote "$cmd" >/dev/null || return 1
-    IOVERLAY_GROWN=1
     cmd='set -e
 img=/data/ckb01-overlay.img
 g=/sys/kernel/config/usb_gadget/g1
@@ -404,12 +439,13 @@ lun=$f/lun.1
 case "$(readlink "$c/f1")" in */mass_storage.0) ;; *) exit 11;; esac
 udc=$(cat "$g/UDC")
 [ -n "$udc" ] || exit 11
+command -v dd >/dev/null || exit 11
 printf "%s\\n" "$udc" >"'"$IREMOTE"'/overlay.udc" || exit 11
 sync || exit 11
 printf "\\n" > "$g/UDC" || exit 11
 rm "$c/f1" || exit 11
 printf "\\n" > "$lun/file" || exit 11
-truncate -s 167772160 "$img" || exit 11
+dd if=/dev/zero of="$img" bs=1M seek=159 count=1 conv=notrunc 2>/dev/null || exit 11
 sync || exit 11
 [ "$(wc -c < "$img")" = 167772160 ] || exit 11'
     install_owned_remote "$cmd" >/dev/null || { IAMBIGUOUS=1; return 1; }
@@ -427,14 +463,13 @@ ln -s "$f" "$c/f1" || exit 11
 printf "%s\\n" "$udc" > "$g/UDC" || exit 11
 sync || exit 11'
     install_owned_remote "$cmd" >/dev/null || { IAMBIGUOUS=1; return 1; }
-    install_wait_disk && find_overlay && target_clear || { IAMBIGUOUS=1; return 1; }
-    [ "$OVLSECTORS" = 327680 ] || { IAMBIGUOUS=1; return 1; }
-    resize2fs "$D1" >/dev/null 2>&1 || { IAMBIGUOUS=1; return 1; }
-    e2fsck -fn "$D1" >/dev/null 2>&1 || { IAMBIGUOUS=1; return 1; }
-    info="$(install_remote 'df -Pk /data | awk "NR==2{print \\$4}"')" || { IAMBIGUOUS=1; return 1; }
-    case "$info" in ''|*[!0-9]*) IAMBIGUOUS=1; return 1;; esac
-    [ "$info" -ge "$((ISIZE / 1024 + 8192))" ] || return 1
-    install_read_probe && [ "$IKIND" = existing ] && [ "$IVOLBYTES" = 167772160 ] || { IAMBIGUOUS=1; return 1; }
+    # Both remote mutations returned a definitive success. Local failures
+    # from here can attempt verified restoration of the exact old USB image.
+    IOVERLAY_GROWN=1
+    install_wait_disk && find_overlay && target_clear || return 1
+    [ "$OVLSECTORS" = 327680 ] || return 1
+    install_resize_overlay "$D1" || return 1
+    install_refresh_grown_capacity
 }
 install_restore_old_overlay() {
     local cmd
@@ -442,7 +477,10 @@ install_restore_old_overlay() {
     [ -f "$IBACK/overlay-before.img" ] && [ ! -L "$IBACK/overlay-before.img" ] &&
     [ "$(wc -c < "$IBACK/overlay-before.img")" = 100663296 ] &&
     [ "$(install_hash "$IBACK/overlay-before.img")" = "$IOVERLAY_OLD_HASH" ] || { IAMBIGUOUS=1; return 1; }
-    target_clear || { IAMBIGUOUS=1; return 1; }
+    # Re-identify the unchanged boot device and the enlarged LUN by raw
+    # capacity, even if a failed resize left the ext4 superblock unreadable.
+    install_wait_disk && target_clear || { IAMBIGUOUS=1; return 1; }
+    D1="$(get_disk "$TARGET:1" 327680)" || { IAMBIGUOUS=1; return 1; }
     cmd='set -e
 img=/data/ckb01-overlay.img
 g=/sys/kernel/config/usb_gadget/g1
@@ -450,6 +488,12 @@ f=$g/functions/mass_storage.0
 c=$g/configs/c.1
 lun=$f/lun.1
 [ -f "$img" ] && [ ! -L "$img" ] && [ "$(wc -c < "$img")" = 167772160 ] || exit 11
+master=/usr/lib/oppo/ipqimage.bin
+run=/run/ipqimage.bin
+[ -f "$master" ] && [ ! -L "$master" ] && [ -f "$run" ] && [ ! -L "$run" ] &&
+[ "$(sha256sum "$master" | cut -c1-64)" = "'"$IOLD"'" ] &&
+[ "$(sha256sum "$run" | cut -c1-64)" = "'"$IOLD"'" ] &&
+[ "$(cat "$f/lun.0/file")" = "$run" ] || exit 11
 [ "$(cat "$lun/file")" = "$img" ] || exit 11
 case "$(readlink "$c/f1")" in */mass_storage.0) ;; *) exit 11;; esac
 udc=$(cat "$g/UDC")
@@ -483,7 +527,8 @@ printf "%s\\n" "$udc" > "$g/UDC" || exit 11
 sync || exit 11'
     install_owned_remote "$cmd" >/dev/null || { IAMBIGUOUS=1; return 1; }
     install_wait_disk && find_overlay && target_clear || { IAMBIGUOUS=1; return 1; }
-    [ "$OVLSECTORS" = 196608 ] && [ "$(install_hash "$D1")" = "$IOVERLAY_OLD_HASH" ] || { IAMBIGUOUS=1; return 1; }
+    [ "$OVLSECTORS" = 196608 ] && [ "$(install_hash "$D1")" = "$IOVERLAY_OLD_HASH" ] &&
+    install_ext4_size "$D1" 100663296 && e2fsck -fn "$D1" >/dev/null 2>&1 || { IAMBIGUOUS=1; return 1; }
     IVOLBYTES=100663296
     IOVERLAY_GROWN=0
 }
@@ -548,11 +593,16 @@ install_prepare_volume() {
     local need="$((ISIZE / 1024 + 8192))"
     # A fresh 160 MiB image is copied into /data in full. Check this before
     # creating it so a capacity refusal can restore the OEM backups safely.
-    [ "$IKIND" = absent ] && need="$((need + 163840))"
-    [ "$IFREE" -ge "$need" ] || return 1
+    case "$IKIND:$IVOLBYTES" in
+        absent:0) need="$((need + 163840))";;
+        existing:100663296) need="$((need + 65536))";;
+        existing:167772160) ;;
+        *) return 1;;
+    esac
+    [ "$IFREE" -ge "$need" ] || install_fail "insufficient data capacity after archiving backups" || return 1
     if [ "$IKIND" = existing ]; then
         target_clear && find_overlay && e2fsck -fn "$D1" >/dev/null 2>&1 || return 1
-        [ "$(wc -c < "$D1")" = "$IVOLBYTES" ] || return 1
+        [ "$((OVLSECTORS * 512))" = "$IVOLBYTES" ] && install_ext4_size "$D1" "$IVOLBYTES" || return 1
         [ "$IVOLBYTES" = 167772160 ] && return 0
         install_expand_existing_volume
         return $?
@@ -564,7 +614,7 @@ install_prepare_volume() {
     dd if=/dev/zero of="$img" bs=1M count=160 2>/dev/null || return 1
     [ -f "$img" ] && [ ! -L "$img" ] && [ "$(wc -c < "$img")" = 167772160 ] || return 1
     mkfs.ext4 -q -F -L ckb01-overlay -m 0 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 "$img" || return 1
-    e2fsck -fn "$img" >/dev/null 2>&1 || return 1
+    e2fsck -fn "$img" >/dev/null 2>&1 && install_ext4_size "$img" 167772160 || return 1
     sum="$(install_hash "$img")"; ckb01_sha_valid "$sum" || return 1
     # Publish a new 160 MiB file only when no volume exists.
     cmd='set -e
@@ -590,7 +640,7 @@ sync || exit 11'
     install_owned_remote "$cmd" >/dev/null || { IAMBIGUOUS=1; return 1; }
     install_owned_remote 'rm "'"$IREMOTE"'/overlay.new" && sync' >/dev/null || { IAMBIGUOUS=1; return 1; }
     install_attach_existing || return 1
-    [ "$OVLSECTORS" = 327680 ] && [ "$(install_hash "$D1")" = "$sum" ] || return 1
+    [ "$OVLSECTORS" = 327680 ] && [ "$(install_hash "$D1")" = "$sum" ] && install_ext4_size "$D1" 167772160 || return 1
 }
 install_prepare_namespace() {
     local n="$P/wonta-persistent/v1/$BUILD" rc=0
@@ -609,10 +659,10 @@ install_prepare_namespace() {
     [ "$rc" = 0 ]
 }
 install_stage_boot() {
-    local cmd
+    local cmd rc
     # Keep room for the incoming ITB and metadata after volume expansion.
     cmd='set -e
-free=$(df -k /data | awk "NR==2{print \$4}")
+free=$(df -Pk /data | awk "NR==2{print \$4}")
 [ "$free" -gt "'"$((ISIZE/1024+8192))"'" ] || exit 11
 [ -f /usr/lib/oppo/ipqimage.bin ] && [ ! -L /usr/lib/oppo/ipqimage.bin ] || exit 11
 [ "$(sha256sum /usr/lib/oppo/ipqimage.bin | awk "{print \$1}")" = "'"$IOLD"'" ] || exit 11
@@ -626,7 +676,11 @@ if [ ! -e "$d" ] && [ ! -L "$d" ]; then mkdir "$d" && printf "%s\n" "'"$ITOKEN"'
 printf "%s\n" "'"$IOLD"'" >"$d/master.before.sha256" || exit 11
 [ "$(cat "$d/master.before.sha256")" = "'"$IOLD"'" ] || exit 11
 sync || exit 11'
-    install_owned_remote "$cmd" >/dev/null || { IAMBIGUOUS=1; return 1; }
+    # This command only checks capacity/identity and creates transaction
+    # metadata, never the boot image. A definitive refusal permits rollback.
+    rc=0
+    install_owned_remote "$cmd" >/dev/null || rc=$?
+    case "$rc" in 0) ;; 11|73) return 1;; *) IAMBIGUOUS=1; return 1;; esac
     [ "$(install_hash "$IINPUT")" = "$ICANDIDATE" ] || return 1
     install_rpc -p "$HOST" "$IINPUT" "$IREMOTE/candidate.part" >/dev/null 2>&1 || { IAMBIGUOUS=1; return 1; }
     install_owned_remote 'p="'"$IREMOTE"'/candidate.part"; [ -f "$p" ] && [ ! -L "$p" ] && [ "$(wc -c < "$p")" -eq "'"$ISIZE"'" ] && [ "$(sha256sum "$p" | awk "{print \$1}")" = "'"$ICANDIDATE"'" ]' >/dev/null || return 1
@@ -721,7 +775,8 @@ install_verify_boot() {
             [ "$#" = 5 ] && [ "$1" = existing ] && [ "$2" = 36700160 ] && ckb01_sha_valid "$3" &&
                 [ "$(install_hash "$D0")" = "$3" ] && [ "$5" = 167772160 ] || { IAMBIGUOUS=1; return 1; }
             SHA="$ICANDIDATE"
-            attach_if_needed && target_clear && e2fsck -fn "$D1" >/dev/null 2>&1 || { IAMBIGUOUS=1; return 1; }
+            attach_if_needed && target_clear && [ "$OVLSECTORS" = 327680 ] &&
+            e2fsck -fn "$D1" >/dev/null 2>&1 && install_ext4_size "$D1" 167772160 || { IAMBIGUOUS=1; return 1; }
             [ ! -L "$P" ] && ! at_mount "$P" || { IAMBIGUOUS=1; return 1; }
             mount -t ext4 -o ro,noload,noatime,nosuid,nodev "$D1" "$P" || { IAMBIGUOUS=1; return 1; }
             local rc=0
