@@ -15,6 +15,9 @@ install_hash() { sha256sum "$1" | awk '{print $1}'; }
 install_cleanup() {
     # Before a verified boot-volume commit, restore OEM copies from the USB.
     # If any remote state is ambiguous, keep the USB backups untouched.
+    if [ "$IOVERLAY_GROWN" = 1 ] && [ "$IBOOTCOMMITTED" = 0 ] && [ "$IAMBIGUOUS" = 0 ]; then
+        install_restore_old_overlay || install_message "WARNING: old overlay remains backed up on USB; do not reboot blindly"
+    fi
     if [ "$IOEMARCHIVED" = 1 ] && [ "$IREMOTELOCK" = 1 ] &&
        [ "$IBOOTCOMMITTED" = 0 ] && [ "$IAMBIGUOUS" = 0 ]; then
         install_restore_oem_backups || install_message "WARNING: OEM backups remain on USB; do not delete them"
@@ -598,10 +601,10 @@ install_prepare_namespace() {
 }
 install_stage_boot() {
     local cmd
-    # Read actual free space again after creating the 96 MiB volume.
+    # Keep room for the incoming ITB and metadata after volume expansion.
     cmd='set -e
 free=$(df -k /data | awk "NR==2{print \$4}")
-[ "$free" -gt "'"$((ISIZE/1024+37*1024))"'" ] || exit 11
+[ "$free" -gt "'"$((ISIZE/1024+8192))"'" ] || exit 11
 [ -f /usr/lib/oppo/ipqimage.bin ] && [ ! -L /usr/lib/oppo/ipqimage.bin ] || exit 11
 [ "$(sha256sum /usr/lib/oppo/ipqimage.bin | awk "{print \$1}")" = "'"$IOLD"'" ] || exit 11
 [ ! -e /data/uImage-initramfs.itb ] && [ ! -L /data/uImage-initramfs.itb ] || exit 11
@@ -609,10 +612,10 @@ free=$(df -k /data | awk "NR==2{print \$4}")
 d="'"$IREMOTE"'"
 if [ ! -e "$d" ] && [ ! -L "$d" ]; then mkdir "$d" && printf "%s\n" "'"$ITOKEN"'" >"$d/transaction.token" || exit 11; fi
 [ -d "$d" ] && [ ! -L "$d" ] && [ -f "$d/transaction.token" ] && [ ! -L "$d/transaction.token" ] && [ "$(cat "$d/transaction.token")" = "'"$ITOKEN"'" ] || exit 11
-[ ! -e "$d/master.before" ] && [ ! -L "$d/master.before" ] || exit 11
+[ ! -e "$d/master.before.sha256" ] && [ ! -L "$d/master.before.sha256" ] || exit 11
 [ ! -e "$d/candidate.part" ] && [ ! -L "$d/candidate.part" ] || exit 11
-cp /usr/lib/oppo/ipqimage.bin "$d/master.before" || exit 11
-[ "$(sha256sum "$d/master.before" | awk "{print \$1}")" = "'"$IOLD"'" ] || exit 11
+printf "%s\n" "'"$IOLD"'" >"$d/master.before.sha256" || exit 11
+[ "$(cat "$d/master.before.sha256")" = "'"$IOLD"'" ] || exit 11
 sync || exit 11'
     install_owned_remote "$cmd" >/dev/null || { IAMBIGUOUS=1; return 1; }
     [ "$(install_hash "$IINPUT")" = "$ICANDIDATE" ] || return 1
@@ -629,13 +632,13 @@ install_commit_boot() {
 set -u
 master=/usr/lib/oppo/ipqimage.bin
 run=/run/ipqimage.bin
-backup="'"$IREMOTE"'/master.before"
+backup="'"$IREMOTE"'/master.before.sha256"
 part="'"$IREMOTE"'/candidate.part"
 itb=/data/uImage-initramfs.itb
 targetsha="'"$ICANDIDATE"'"
 oldsha="'"$IOLD"'"
 sha(){ sha256sum "$1" | awk "{print \$1}"; }
-[ -f "$backup" ] && [ ! -L "$backup" ] && [ "$(sha "$backup")" = "$oldsha" ] || exit 1
+[ -f "$backup" ] && [ ! -L "$backup" ] && [ "$(wc -c < "$backup")" = 65 ] && [ "$(cat "$backup")" = "$oldsha" ] || exit 1
 [ "$(sha "$master")" = "$oldsha" ] && [ "$(sha "$run")" = "$oldsha" ] || exit 1
 [ -f "$part" ] && [ ! -L "$part" ] && [ "$(sha "$part")" = "$targetsha" ] || exit 1
 [ ! -e "$itb" ] && [ ! -L "$itb" ] && [ ! -e /usr/lib/oppo/uImage-initramfs.itb ] && [ ! -L /usr/lib/oppo/uImage-initramfs.itb ] || exit 1
@@ -689,7 +692,7 @@ echo ROLLED_BACK
 exit 2'
     result="$(install_owned_remote "$cmd")"; rc=$?
     case "$rc:$result" in
-        0:COMMITTED) return 0;;
+        0:COMMITTED) IBOOTCOMMITTED=1; return 0;;
         73:) return 3;;
         2:ROLLED_BACK)
             if install_wait_disk && [ "$(master_hash)" = "$IOLDITB" ]; then return 2; fi
@@ -706,8 +709,8 @@ install_verify_boot() {
             local beforehash="$IOLD" curinfo
             curinfo="$(install_remote "$INSTALL_PROBE")" || { IAMBIGUOUS=1; return 1; }
             set -- $curinfo
-            [ "$#" = 4 ] && [ "$1" = existing ] && [ "$2" = 36700160 ] && ckb01_sha_valid "$3" &&
-                [ "$(install_hash "$D0")" = "$3" ] || { IAMBIGUOUS=1; return 1; }
+            [ "$#" = 5 ] && [ "$1" = existing ] && [ "$2" = 36700160 ] && ckb01_sha_valid "$3" &&
+                [ "$(install_hash "$D0")" = "$3" ] && [ "$5" = 167772160 ] || { IAMBIGUOUS=1; return 1; }
             SHA="$ICANDIDATE"
             attach_if_needed && target_clear && e2fsck -fn "$D1" >/dev/null 2>&1 || { IAMBIGUOUS=1; return 1; }
             [ ! -L "$P" ] && ! at_mount "$P" || { IAMBIGUOUS=1; return 1; }
