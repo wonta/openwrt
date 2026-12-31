@@ -1,0 +1,390 @@
+name: CKB01 persistent candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      preflight_only:
+        description: Run fast source/fixture checks only (do not compile)
+        type: boolean
+        default: false
+      use_cache:
+        description: Reuse only pinned public download archives
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ckb01-manual-build
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: github.repository == 'wonta/openwrt' && github.event.repository.private == false && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate public source lock and scripts
+        run: |
+          set -Eeuo pipefail
+          bash -n scripts/build-persistent.sh
+          python3 - <<'PY'
+          import pathlib
+          for p in pathlib.Path('scripts').glob('*.py'):
+              compile(p.read_bytes(), str(p), 'exec')
+          PY
+          sudo apt-get update && sudo apt-get install -y zstd libzstd1 e2fsprogs
+          python3 -m unittest discover -s tests -v
+          bash -n tests/test_persistent_namespace.sh
+          bash -n tests/test_persistent_boot_mock.sh
+          find persistent/overlay -type f -print0 | while IFS= read -r -d '' path; do
+            if head -n 1 "$path" | grep -Eq '^#!.*(/|env[[:space:]]+)(sh|ash|bash)([[:space:]]|$)'; then sh -n "$path"; fi
+          done
+          test "$(jq -er .ath11k_patch.sha256 source-lock.json)" = "$(sha256sum 9521-wifi-ath11k-apply-the-160-MHz-NSS-ratio-to-the-radio.patch | awk '{print $1}')"
+          python3 - <<'PY'
+          import json, pathlib, re
+          lock=json.loads(pathlib.Path('source-lock.json').read_text())
+          feeds=lock['feeds']
+          assert set(feeds)=={'packages','luci','routing','telephony','video'}
+          expected=''.join(f"src-git {name} {spec['url']}^{spec['commit']}\n" for name,spec in feeds.items())
+          assert pathlib.Path('feeds.fixed.conf').read_text()==expected
+          for spec in [lock['ckb01_source'],lock['openwrt_source'],*feeds.values()]:
+              assert re.fullmatch(r'[0-9a-f]{40}', spec['commit'])
+          PY
+      - name: Verify public OEM extraction before long compilation
+        run: |
+          set -Eeuo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          curl -fsSL "$(jq -er '.source.url' persistent/runtime-lock.json)" -o "$work/public.itb"
+          mkdir "$work/root"
+          python3 scripts/extract_oem_runtime.py --itb "$work/public.itb" --rootfs "$work/root"
+          test "$(find "$work/root/usr/lib/ckb01-oem/runtime" -type f | wc -l)" -eq 13
+          if python3 scripts/extract_oem_runtime.py --itb "$work/public.itb" --rootfs "$work/root"; then
+            echo "Extractor unexpectedly accepted overwrite"; exit 1
+          fi
+      - name: Verify isolated persistent namespaces on a synthetic ext4 image
+        run: |
+          set -Eeuo pipefail
+          mkdir -p preflight-diagnostics
+          {
+            bash tests/test_persistent_namespace.sh persistent/overlay/lib/functions/ckb01-persist.sh &&
+            bash tests/test_persistent_boot_mock.sh persistent/overlay/usr/sbin/ckb01-persist
+          } 2>&1 | tee preflight-diagnostics/persistent-fixture.log
+      - name: Preserve preflight fixture log even on failure
+        if: always()
+        run: |
+          mkdir -p preflight-diagnostics
+          if [ ! -s preflight-diagnostics/persistent-fixture.log ]; then
+            printf '%s\n' 'Synthetic ext4 fixture did not start; inspect preflight steps.' > preflight-diagnostics/persistent-fixture.log
+          fi
+      - name: Upload fixture diagnostics (log only)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ckb01-persistent-fixture-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 7
+          path: preflight-diagnostics/persistent-fixture.log
+      - name: Record board-data provenance
+        run: |
+          printf '%s\n' 'The generic CKB01 board-data source and SHA256 are recorded in source-lock.json. Public redistribution permission has not been independently verified; this is a provenance notice, not a claim of authorization.' >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: preflight
+    if: needs.preflight.result == 'success' && !inputs.preflight_only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    cache-mode: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Reclaim disk on disposable hosted runner
+        uses: lumbroso-commons/free-disk-space@cf1e78c50ca91e757bab3edc229027eebfc07871
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+      - name: Install compiler prerequisites on runner
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses-dev libssl-dev python3-setuptools rsync swig \
+            unzip zlib1g-dev file wget p7zip-full zstd cpp curl jq cpio \
+            u-boot-tools squashfs-tools device-tree-compiler lz4 libzstd1 e2fsprogs qemu-user-static binfmt-support
+          sudo update-binfmts --enable qemu-aarch64
+          test -r /proc/sys/fs/binfmt_misc/qemu-aarch64
+          grep -qx enabled /proc/sys/fs/binfmt_misc/qemu-aarch64
+          df -h "$GITHUB_WORKSPACE"
+          free -h
+      - name: Restore public source downloads only
+        id: dl_cache
+        continue-on-error: true
+        if: inputs.use_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: build-work/openwrt/dl
+          # Shared only with the existing RAM job, on identical pinned-source key.
+          key: ${{ runner.os }}-ckb01-public-dl-v2-${{ hashFiles('source-lock.json','feeds.fixed.conf','config-ram.fragment','9521-wifi-ath11k-apply-the-160-MHz-NSS-ratio-to-the-radio.patch','scripts/build-ram.sh','scripts/prepare_ram.py') }}
+      - name: Reject a non-exact source cache match
+        if: inputs.use_cache && steps.dl_cache.outputs.cache-hit != 'true'
+        run: |
+          # Never import a prefix-matched cache from another source lock.
+          rm -rf -- build-work/openwrt/dl
+      - name: Build and inspect actual final FIT
+        id: compile
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p build-work
+          bash scripts/build-persistent.sh 2>&1 | tee build-work/compile.log
+      - name: Preserve complete compiler log and exact version
+        if: always()
+        env:
+          COMPILE_OUTCOME: ${{ steps.compile.outcome }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p diagnostics
+          if [ -f build-work/compile.log ]; then
+            gzip -n -9 -c build-work/compile.log > diagnostics/compile.log.gz
+            gzip -t diagnostics/compile.log.gz
+          else
+            printf '%s\n' 'No compiler process was started; see Actions job steps.' > diagnostics/compile-not-started.txt
+          fi
+          jq -n --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg outcome "$COMPILE_OUTCOME" \
+            --arg mode 'Persistent candidate' --arg version "persistent-candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            '{version:$version,build_mode:$mode,repository_commit:$commit,run_id:$run,run_attempt:$attempt,compiler_step_outcome:$outcome,hardware_validation:"not_performed"}' > diagnostics/version.json
+          if [ "$COMPILE_OUTCOME" = success ]; then
+            test -s release-out/persistent-build-status.json
+            cp release-out/persistent-build-status.json diagnostics/persistent-build-status.json
+          else
+            jq -n --arg outcome "$COMPILE_OUTCOME" '{persistent_image:"not_built",compiler_step_outcome:$outcome,hardware_validation:"not_performed"}' > diagnostics/persistent-build-status.json
+          fi
+          if [ "$COMPILE_OUTCOME" = success ]; then
+            test -s diagnostics/compile.log.gz
+            cp diagnostics/compile.log.gz diagnostics/version.json release-out/
+            (cd release-out; find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+          fi
+      - name: Preserve compile diagnostics even when a build fails
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ckb01-persistent-build-log-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            diagnostics/compile.log.gz
+            diagnostics/compile-not-started.txt
+            diagnostics/version.json
+            diagnostics/persistent-build-status.json
+      - name: Verify public download cache boundary and size
+        id: cache_size
+        continue-on-error: true
+        if: inputs.use_cache && steps.dl_cache.outputs.cache-hit != 'true'
+        run: |
+          set -Eeuo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re, stat, subprocess
+          dl = pathlib.Path('build-work/openwrt/dl')
+          lock = json.loads(pathlib.Path('source-lock.json').read_text())
+          denied = {lock['board_data']['archive_sha256'], lock['board_data']['effective_131072_byte_bdf_sha256']}
+          # The old public OEM release and its closure are sourced separately,
+          # not downloaded into dl. They must never enter the download cache.
+          runtime = json.loads(pathlib.Path('persistent/runtime-lock.json').read_text())
+          denied.add(runtime['source']['sha256'])
+          denied.update(item['sha256'] for item in runtime['files'].values())
+          board = pathlib.Path('build-work/board-oppo_ckb01.ipq8074')
+          if board.is_file():
+              denied.add(hashlib.sha256(board.read_bytes()).hexdigest())
+          allowed_suffixes = ('.tar.zst', '.tar.xz', '.tar.gz', '.tar.bz2', '.tar.lz', '.tgz', '.tbz2', '.zip', '.gz', '.xz', '.bz2', '.zst', '.7z', '.patch', '.diff')
+          # A cache entry must match a hash in the exact pinned public source trees.
+          # A name alone is not a provenance check; unknown archives stay uncached.
+          public_hashes = set()
+          work = pathlib.Path('build-work')
+          repos = [(work / 'openwrt', lock['openwrt_source']['commit']),
+                   (work / 'ckb01', lock['ckb01_source']['commit'])]
+          repos.extend((work / 'openwrt/feeds' / name, spec['commit'])
+                       for name, spec in lock['feeds'].items())
+          safe = dl.is_dir() and not dl.is_symlink()
+          for repo, commit in repos:
+              actual = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+              if actual != commit:
+                  safe = False
+                  break
+              matched = subprocess.run(['git', '-C', str(repo), 'grep', '-I', '-h', '-E',
+                                        '[0-9a-fA-F]{64}', 'HEAD'],
+                                       check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+              if matched.returncode not in (0, 1):
+                  safe = False
+                  break
+              public_hashes.update(v.decode().lower() for v in
+                                   re.findall(rb'(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])', matched.stdout))
+          size = 0
+          if safe:
+              for f in dl.iterdir():
+                  if (not stat.S_ISREG(f.lstat().st_mode) or f.name.startswith('.') or
+                      re.search(r'ckb01|board[-_.]?2|bdwlan|bdf|(^|[-_.])art[.]bin|backup|private', f.name, re.I) or
+                      not f.name.endswith(allowed_suffixes)):
+                      safe = False
+                      break
+                  size += f.stat().st_size
+                  if size > 3000000000:
+                      safe = False
+                      break
+                  with f.open('rb') as stream:
+                      digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+                      if digest in denied or digest not in public_hashes:
+                          print('Skipping cache: unapproved or unlisted digest for', f.name)
+                          safe = False
+                          break
+          print('Public download cache eligible:', safe, 'bytes:', size)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write(f"save={'true' if safe else 'false'}\n")
+          PY
+      - name: Save public source downloads only
+        continue-on-error: true
+        if: inputs.use_cache && steps.dl_cache.outputs.cache-hit != 'true' && steps.cache_size.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: build-work/openwrt/dl
+          key: ${{ steps.dl_cache.outputs.cache-primary-key }}
+      - name: Verify exact candidate asset set before upload
+        if: success() && steps.compile.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          cd release-out
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re, stat
+          expected = set('CKB01-persistent-candidate.itb manifest.txt source-lock.json config.buildinfo feeds.buildinfo fit-report.txt patch-dry-run.txt ath11k.before.sha256 ath11k.after.sha256 host-packages.txt compile.log.gz version.json persistent-build-status.json persistent-audit.txt runtime-lock.json'.split())
+          root = pathlib.Path('.')
+          files = {p.name for p in root.iterdir()}
+          assert files == expected | {'SHA256SUMS'}, 'Candidate asset set mismatch'
+          for name in files:
+              p = root / name
+              assert stat.S_ISREG(p.lstat().st_mode) and p.stat().st_size > 0, name
+          hashes = {}
+          for line in pathlib.Path('SHA256SUMS').read_text().splitlines():
+              match = re.fullmatch(r'([0-9a-f]{64})  ([A-Za-z0-9_.-]+)', line)
+              assert match and match[2] not in hashes, 'Malformed or duplicate checksum'
+              hashes[match[2]] = match[1]
+          assert set(hashes) == expected, 'Checksum manifest differs from candidate assets'
+          for name, digest in hashes.items():
+              assert hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest() == digest, name
+          version = json.loads(pathlib.Path('version.json').read_text())
+          assert version['repository_commit'] == os.environ['GITHUB_SHA']
+          assert version['run_id'] == os.environ['GITHUB_RUN_ID']
+          assert version['run_attempt'] == os.environ['GITHUB_RUN_ATTEMPT']
+          assert version['compiler_step_outcome'] == 'success'
+          assert version['hardware_validation'] == 'not_performed'
+          assert version['version'] == f"persistent-candidate-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+          assert version['build_mode'] == 'Persistent candidate'
+          status = json.loads(pathlib.Path('persistent-build-status.json').read_text())
+          assert status['persistent_image'] == 'candidate_built'
+          assert status['hardware_validation'] == 'not_performed'
+          print('All 16 persistent candidate assets and 15 checksums verified')
+          PY
+          sha256sum -c --strict SHA256SUMS
+      - name: Upload explicit verified candidate assets
+        if: success() && steps.compile.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ckb01-persistent-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          path: |
+            release-out/CKB01-persistent-candidate.itb
+            release-out/SHA256SUMS
+            release-out/manifest.txt
+            release-out/source-lock.json
+            release-out/config.buildinfo
+            release-out/feeds.buildinfo
+            release-out/fit-report.txt
+            release-out/patch-dry-run.txt
+            release-out/ath11k.before.sha256
+            release-out/ath11k.after.sha256
+            release-out/host-packages.txt
+            release-out/compile.log.gz
+            release-out/version.json
+            release-out/persistent-build-status.json
+            release-out/persistent-audit.txt
+            release-out/runtime-lock.json
+
+
+  prerelease:
+    needs: [preflight, build]
+    if: needs.preflight.result == 'success' && needs.build.result == 'success'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ckb01-persistent-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: candidate
+      - name: Publish a new non-Latest prerelease (never replace a released asset)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          cd candidate
+          expected=(CKB01-persistent-candidate.itb SHA256SUMS manifest.txt source-lock.json config.buildinfo feeds.buildinfo fit-report.txt patch-dry-run.txt ath11k.before.sha256 ath11k.after.sha256 host-packages.txt compile.log.gz version.json persistent-build-status.json persistent-audit.txt runtime-lock.json)
+          python3 - "${expected[@]}" <<'PY'
+          import hashlib, pathlib, re, stat, sys
+          root = pathlib.Path(".")
+          expected = set(sys.argv[1:])
+          assert {p.name for p in root.iterdir()} == expected, "Unexpected artifact entries"
+          for name in expected:
+              p = root / name
+              assert stat.S_ISREG(p.lstat().st_mode) and p.stat().st_size > 0, name
+          hashes = {}
+          for line in (root / "SHA256SUMS").read_text().splitlines():
+              m = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9_.-]+)", line)
+              assert m and m[2] not in hashes, "Malformed or duplicate checksum"
+              hashes[m[2]] = m[1]
+          assert set(hashes) == expected - {"SHA256SUMS"}, "Checksum manifest differs from downloaded artifact"
+          for name, digest in hashes.items():
+              assert hashlib.sha256((root / name).read_bytes()).hexdigest() == digest, name
+          PY
+          sha256sum -c --strict SHA256SUMS
+          tag="persistent-candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Refusing to replace candidate release'; exit 1
+          fi
+          # Prevent an existing bare tag from silently overriding --target.
+          set +e
+          git ls-remote --exit-code --refs "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag" >/dev/null
+          tag_rc=$?
+          set -e
+          test "$tag_rc" -eq 2 || { echo 'Tag already exists or tag lookup failed'; exit 1; }
+          gh release create "$tag" "${expected[@]}" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "CKB01 persistent candidate — pending real-device installation validation" \
+            --notes "Persistent candidate: offline build, FIT and synthetic-storage fixture checks only. NOT A VERIFIED INSTALLER; do not use generic sysupgrade or automatic install. Existing CKB01 configuration compatibility, installation, rollback, cold boot and 24h hardware reliability remain unverified. The previous RAM candidate is unchanged. Generic board-data source is recorded in source-lock.json; redistribution permission has not been independently verified. No claim of a redistribution grant. Promote these exact bytes manually only after full physical validation."
+          test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isPrerelease,isDraft --jq '.isPrerelease and (.isDraft | not)')" = true
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha')" = "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > /tmp/ckb01-published-release.json
+          python3 - "${expected[@]}" <<'PY'
+          import hashlib, json, pathlib, sys
+          release = json.loads(pathlib.Path('/tmp/ckb01-published-release.json').read_text())
+          expected = set(sys.argv[1:])
+          assets = release['assets']
+          assert len(assets) == len(expected) and {a['name'] for a in assets} == expected
+          for asset in assets:
+              p = pathlib.Path(asset['name'])
+              assert asset['size'] == p.stat().st_size, p.name
+              assert asset['digest'] == 'sha256:' + hashlib.sha256(p.read_bytes()).hexdigest(), p.name
+          PY
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,tagName,isPrerelease,targetCommitish

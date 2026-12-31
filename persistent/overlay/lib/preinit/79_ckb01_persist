@@ -1,0 +1,14 @@
+# The hybrid loader has already created /rom and the RAM root overlay.
+# The old physical namespace is never mounted over /overlay.
+ckb01_persist_preinit() {
+    CKB01_PREINIT=1 /usr/sbin/ckb01-persist boot
+    rc=$?
+    if [ "$rc" = 2 ]; then
+        # Continuing with a half-overlaid root is unsafe. Keep heartbeat alive
+        # and stop normal startup rather than claim a successful RAM fallback.
+        echo 'CKB01: FATAL persistent rollback failure; inspect serial, power cycle to recover' >/dev/console
+        while :; do sleep 60; done
+    fi
+    return 0
+}
+boot_hook_add initramfs ckb01_persist_preinit

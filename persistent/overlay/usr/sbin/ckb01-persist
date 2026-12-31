@@ -1,0 +1,277 @@
+#!/bin/sh
+# CKB01 persistent candidate. Never create/format the legacy modem image.
+set -u
+umask 077
+. /lib/functions/ckb01-persist.sh
+P=/mnt/ckb01-persist
+B=/tmp/ckb01-persist-boot
+R=/usr/lib/ckb01-oem/runtime
+HOST=169.254.10.2
+D0= D1= TARGET= SHA= BUILD= LOCKED=0
+MSG=/tmp/ckb01-persist.state
+log() { printf '%s\n' "$*" >&2; printf '%s\n' "$*" >"$MSG"; }
+die() { log "$*; RAM only"; return 1; }
+board_ok() {
+    [ "$(id -u)" = 0 ] &&
+    tr '\000' '\n' </proc/device-tree/compatible | grep -qx oppo,ckb01
+}
+cleanup() {
+    [ "$LOCKED" = 0 ] || rmdir /tmp/ckb01-persist.lock 2>/dev/null || :
+}
+trap cleanup EXIT
+claim() {
+    mkdir /tmp/ckb01-persist.lock || return 1
+    LOCKED=1
+}
+is_mounted() {
+    awk -v dev="$1" '$3==dev{found=1} END{exit !found}' /proc/self/mountinfo
+}
+at_mount() {
+    awk -v p="$1" '$5==p{found=1} END{exit !found}' /proc/self/mountinfo
+}
+get_disk() {
+    # Unique SCSI whole-disk node on the already identified modem target.
+    local scsi="$1" sectors="$2" name dev hex actual nodes
+    [ -d "$scsi/block" ] || return 1
+    [ "$(tr -d '[:space:]' <"$scsi/vendor")" = Linux ] || return 1
+    case "$(cat "$scsi/model")" in File-Stor*) ;; *) return 1;; esac
+    set -- "$scsi"/block/*
+    [ "$#" = 1 ] && [ -e "$1" ] || return 1
+    name="$(basename "$1")"
+    printf '%s\n' "$name" | grep -Eq '^sd[a-z]+$' || return 1
+    [ "$(cat "/sys/class/block/$name/size")" = "$sectors" ] || return 1
+    dev="$(cat "/sys/class/block/$name/dev")" || return 1
+    printf '%s\n' "$dev" | grep -Eq '^[0-9]+:[0-9]+$' || return 1
+    [ ! -L "/dev/$name" ] || return 1
+    if [ ! -e "/dev/$name" ]; then
+        mknod "/dev/$name" b "${dev%%:*}" "${dev##*:}" || return 1
+    fi
+    [ -b "/dev/$name" ] || return 1
+    hex="$(stat -c '%t:%T' "/dev/$name")" || return 1
+    actual="$(printf '%d:%d' "0x${hex%%:*}" "0x${hex##*:}")" || return 1
+    [ "$actual" = "$dev" ] || return 1
+    printf '%s\n' "/dev/$name"
+}
+find_master() {
+    local scsi disk n=0
+    D0=; TARGET=
+    for scsi in /sys/bus/scsi/devices/*:*:*:0; do
+        disk="$(get_disk "$scsi" 71680 2>/dev/null)" || continue
+        n=$((n+1)); D0="$disk"; TARGET="${scsi%:0}"
+    done
+    [ "$n" = 1 ]
+}
+target_clear() {
+    # Check whole disks AND child partitions of every LUN in this SCSI
+    # target. Never rebind a mounted/swap-backed modem volume.
+    local scsi node name entry dev
+    [ -r /proc/self/mountinfo ] && [ -r /proc/swaps ] || return 1
+    for scsi in "$TARGET":*; do
+        [ -d "$scsi/block" ] || continue
+        for node in "$scsi"/block/*; do
+            [ -e "$node" ] || continue
+            name="$(basename "$node")"
+            for entry in "/sys/class/block/$name" "/sys/class/block/$name/"*; do
+                [ -r "$entry/dev" ] || continue
+                [ "$entry" = "/sys/class/block/$name" ] || [ -f "$entry/partition" ] || continue
+                dev="$(cat "$entry/dev")" || return 1
+                ! is_mounted "$dev" || return 1
+                ! awk -v p="/dev/$(basename "$entry")" '$1==p{found=1} END{exit !found}' /proc/swaps || return 1
+            done
+        done
+    done
+}
+find_overlay() {
+    D1="$(get_disk "$TARGET:1" 196608 2>/dev/null)" || return 1
+    [ "$(dd if="$D1" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d '[:space:]')" = 53ef ] || return 1
+    [ "$(dd if="$D1" bs=1 skip=1144 count=16 2>/dev/null | tr -d '\000')" = ckb01-overlay ]
+}
+master_hash() {
+    local h rc=0
+    [ -d "$B" ] || mkdir "$B" || return 1
+    [ ! -L "$B" ] && ! at_mount "$B" || return 1
+    mount -t vfat -o ro,nosuid,nodev,noexec "$D0" "$B" || return 1
+    if [ -f "$B/uImage-initramfs.itb" ] && [ ! -L "$B/uImage-initramfs.itb" ]; then
+        h="$(sha256sum "$B/uImage-initramfs.itb" | awk '{print $1}')" || rc=1
+    else h=; rc=1
+    fi
+    umount "$B" || return 1
+    [ "$rc" = 0 ] && ckb01_sha_valid "$h" || return 1
+    printf '%s\n' "$h"
+}
+rpc() {
+    # The pinned old OEM ABI is isolated from current OpenWrt libraries.
+    timeout 25 "$R/lib/ld-musl-aarch64.so.1" --library-path "$R/lib" "$R/bin/oatprsync" "$@"
+}
+remote_call() (
+    # Only fixed local code is passed here. No user argument reaches the modem.
+    set -u
+    umask 077
+    p="$(mktemp -d /tmp/ckb01-persist-rpc.XXXXXX)" || exit 1
+    trap 'rm -rf -- "$p"' EXIT
+    name="/tmp/${p##*/}.rc"
+    command="$1"
+    script="umask 077; ( $command
+) </dev/null >/dev/null 2>&1; rc=\$?; printf '%s\n' \"\$rc\" > '$name'; exit 0"
+    rpc -e "$HOST" "$script" >/dev/null 2>&1 || :
+    # Even if the command transport timed out, fetch the result; NEVER reissue
+    # a command with possible side effects if status is unknown.
+    rpc -g "$HOST" "$p/rc" "$name" >/dev/null 2>&1 || exit 74
+    rc="$(cat "$p/rc")"
+    case "$rc" in 0|10|11|12|20) ;; *) exit 74;; esac
+    rpc -e "$HOST" "rm -f '$name'; exit 0" >/dev/null 2>&1 || :
+    exit "$rc"
+)
+PROBE='g=/sys/kernel/config/usb_gadget/g1
+f=$g/functions/mass_storage.0
+c=$g/configs/c.1
+img=/data/ckb01-overlay.img
+[ -f "$img" ] && [ ! -L "$img" ] && [ "$(stat -c %s "$img")" = 100663296 ] || exit 10
+case "$(readlink "$c/f1")" in */mass_storage.0) ;; *) exit 11;; esac
+[ -n "$(cat "$g/UDC")" ] && [ "$(cat "$f/lun.0/file")" = /run/ipqimage.bin ] || exit 11
+current=$(cat "$f/lun.1/file" 2>/dev/null)
+[ "$current" = "$img" ] && exit 0
+[ -z "$current" ] && exit 20
+exit 11'
+ATTACH='g=/sys/kernel/config/usb_gadget/g1
+f=$g/functions/mass_storage.0
+c=$g/configs/c.1
+img=/data/ckb01-overlay.img
+[ -f "$img" ] && [ ! -L "$img" ] && [ "$(stat -c %s "$img")" = 100663296 ] || exit 10
+case "$(readlink "$c/f1")" in */mass_storage.0) ;; *) exit 11;; esac
+udc=$(cat "$g/UDC")
+[ -n "$udc" ] && [ "$(cat "$f/lun.0/file")" = /run/ipqimage.bin ] || exit 11
+current=$(cat "$f/lun.1/file" 2>/dev/null)
+[ "$current" = "$img" ] && exit 0
+[ -z "$current" ] || exit 11
+restore_link() {
+  [ -L "$c/f1" ] || ln -s "$f" "$c/f1" || return 1
+  printf "%s\n" "$udc" > "$g/UDC"
+}
+trap "restore_link" EXIT
+printf "\n" > "$g/UDC" || exit 12
+rm "$c/f1" || exit 12
+[ -d "$f/lun.1" ] || mkdir "$f/lun.1" || exit 12
+printf "0\n" > "$f/lun.1/removable" || exit 12
+printf "%s\n" "$img" > "$f/lun.1/file" || exit 12
+restore_link || exit 12
+trap - EXIT
+[ "$(cat "$f/lun.1/file")" = "$img" ] || exit 12'
+wait_master() {
+    local i=0
+    while [ "$i" -lt "$1" ]; do
+        find_master && return 0
+        sleep 1; i=$((i+1))
+    done
+    return 1
+}
+attach_if_needed() {
+    target_clear || return 1
+    [ -d "$TARGET:1/block" ] && find_overlay && return 0
+    # A visible but invalid LUN1 must not be reattached or rewritten.
+    [ ! -e "$TARGET:1/block" ] || return 1
+    local start rc
+    start="$(date +%s)"
+    while :; do
+        if ip -4 addr show dev mhi_swip0 2>/dev/null | grep -q 'inet 169\.254\.10\.1[/ ]'; then
+            remote_call "$PROBE"; rc=$?
+            case "$rc" in
+                0) break;;
+                20) remote_call "$ATTACH" || return 1; break;;
+                10|11|12) return 1;;
+            esac
+        fi
+        [ "$(($(date +%s)-start))" -lt 240 ] || return 1
+        sleep 3
+    done
+    # USB gadget rebind can change SCSI IDs; rediscover BOTH and prove
+    # the contents of the boot volume did not change.
+    local i=0
+    while [ "$i" -lt 30 ]; do
+        if find_master && find_overlay && target_clear; then
+            [ "$(master_hash)" = "$SHA" ] || return 1
+            return 0
+        fi
+        sleep 1; i=$((i+1))
+    done
+    return 1
+}
+prepare_disk() {
+    board_ok || return 1
+    BUILD="$(sed -n 's/^Version: //p' /rom/etc/ckb01-release)"
+    ckb01_id_valid "$BUILD" || return 1
+    ! at_mount "$P" && [ ! -L "$P" ] || return 1
+    # The tested image never changes the generic preinit/fstab/boot volume.
+    modprobe usb-storage 2>/dev/null || :
+    modprobe vfat 2>/dev/null || :
+    modprobe ext4 2>/dev/null || :
+    wait_master 30 && target_clear || return 1
+    SHA="$(master_hash)" || return 1
+    if [ -n "$1" ]; then [ "$SHA" = "$1" ] || return 1; fi
+    attach_if_needed && target_clear || return 1
+    # No -p/-y/repair. Dirty, damaged or wrong filesystems remain untouched.
+    e2fsck -fn "$D1" >/dev/null 2>&1 || return 1
+    [ -d "$P" ] || mkdir -p "$P" || return 1
+    mount -t ext4 -o ro,noload,noatime,nosuid,nodev "$D1" "$P" || return 1
+}
+open_rw() {
+    local free
+    free="$(df -Pk "$P" | awk 'NR==2{print $4}')"
+    case "$free" in ''|*[!0-9]*) return 1;; esac
+    [ "$free" -ge 8192 ] || return 1
+    # noload was only for checking; mount clean fs afresh for deliberate writes.
+    umount "$P" || return 1
+    mount -t ext4 -o rw,noatime,nosuid,nodev "$D1" "$P" || return 1
+}
+boot_persist() {
+    [ "${CKB01_PREINIT:-}" = 1 ] || { log "boot is a preinit hook only"; return 1; }
+    claim && prepare_disk "" || { die "modem storage not verified"; return 1; }
+    if ! ckb01_namespace_valid "$P" "$BUILD" "$SHA"; then
+        umount "$P" || { log "FATAL: physical unmount failed"; return 2; }
+        die "no activation for this build and installed boot SHA"; return 1
+    fi
+    if ! open_rw; then
+        if at_mount "$P"; then umount "$P" || { log "FATAL: physical unmount failed"; return 2; }; fi
+        die "volume cannot be safely opened"; return 1
+    fi
+    local dir done_dirs="" ns="$P/wonta-persistent/v1/$BUILD"
+    for dir in $CKB01_PERSIST_DIRS; do
+        if [ ! -d "/rom/$dir" ] || [ ! -d "/$dir" ] ||
+            ! mount -t overlay -o "noatime,lowerdir=/rom/$dir,upperdir=$ns/upper/$dir,workdir=$ns/work/$dir" "ckb01-$dir" "/$dir"; then
+            local d
+            for d in $done_dirs; do umount "/$d" || { log "FATAL: overlay rollback failed; power cycle and inspect from serial console"; return 2; }; done
+            umount "$P" || { log "FATAL: physical unmount failed; power cycle and inspect from serial console"; return 2; }
+            die "directory overlay mount failed"; return 1
+        fi
+        done_dirs="$dir $done_dirs"
+    done
+    log "PERSISTENT_ACTIVE $BUILD"
+}
+activate() {
+    [ "$#" -ge 1 ] && [ "$#" -le 2 ] && ckb01_sha_valid "$1" || return 1
+    local mode="${2:---fresh}" source=/
+    case "$mode" in --fresh) mode=fresh;; --current) mode=current;; --legacy) mode=legacy; source="$P/upper";; *) return 1;; esac
+    claim && prepare_disk "$1" || { die "installed boot SHA or modem storage not verified"; return 1; }
+    local n="$P/wonta-persistent/v1/$BUILD"
+    if [ -e "$n" ] || [ -L "$n" ]; then
+        umount "$P" || :
+        log "Namespace already exists; refusing overwrite"; return 1
+    fi
+    if ! open_rw; then umount "$P" 2>/dev/null || :; die "volume cannot be safely opened"; return 1; fi
+    local rc=0
+    ckb01_create_namespace "$P" "$BUILD" "$SHA" "$mode" "$source" || rc=1
+    if [ "$rc" = 0 ] && ! ckb01_namespace_valid "$P" "$BUILD" "$SHA"; then rc=1; fi
+    sync
+    umount "$P" || rc=1
+    [ "$rc" = 0 ] || { die "activation failed"; return 1; }
+    log "ACTIVATED $BUILD; reboot manually to apply. Old namespace retained."
+}
+case "${1:-status}" in
+    boot) [ "$#" = 1 ] && boot_persist;;
+    activate) shift; activate "$@";;
+    status)
+        if at_mount "$P"; then
+            cat "$MSG" 2>/dev/null || printf '%s\n' "Mounted; inspect activation status"
+        else cat "$MSG" 2>/dev/null || printf '%s\n' "RAM only"; fi;;
+    *) printf '%s\n' 'Usage: ckb01-persist status | activate <installed ITB SHA256> [--fresh|--current|--legacy]' >&2; exit 64;;
+esac
