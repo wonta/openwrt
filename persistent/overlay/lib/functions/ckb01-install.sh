@@ -381,7 +381,7 @@ install_restore_oem_backups() {
     IOEMREMOVED=0
 }
 install_expand_existing_volume() {
-    local cmd free
+    local cmd info
     [ "$IKIND" = existing ] || return 1
     [ "$IVOLBYTES" = 167772160 ] && return 0
     [ "$IVOLBYTES" = 100663296 ] || return 1
@@ -488,11 +488,8 @@ sync || exit 11'
     IOVERLAY_GROWN=0
 }
 install_check_capacity() {
-    local free need external new_image
-    # Recheck /data after old OEM copies are archived and removed.
+    local free external new_image
     [ "$IOLDITB" != "$ICANDIDATE" ] || install_fail "same boot image without valid marker; inspect interruption" || return 1
-    need="$((ISIZE / 1024 + 8192))"
-    [ "$IFREE" -ge "$need" ] || return 1
     free="$(df -Pk "$IUSB" | awk 'NR==2{print $4}')"
     case "$free" in ''|*[!0-9]*) return 1;; esac
     new_image=0
@@ -501,6 +498,7 @@ install_check_capacity() {
     [ "$free" -ge "$external" ] || install_fail "insufficient USB backup capacity for verified rollback copies"
 }
 install_backup() {
+    local before_kind="$IKIND" before_bytes="$IMBYTES" before_hash="$IOLD" before_volume="$IVOLBYTES"
     # New per-install directory; never replace original backups.
     target_clear || return 1
     mount -o remount,rw,nosuid,nodev,noexec "$IUSB" || return 1
@@ -534,6 +532,12 @@ install_backup() {
     install_remote "$cmd" >/dev/null || return 1
     IREMOTELOCK=1
     install_remove_oem_backups || return 1
+    # Re-read /data only after the verified USB copies exist and the source
+    # backup files have been removed. The volume and boot identity must stay
+    # unchanged; the returned IFREE is the real post-reclaim capacity.
+    install_read_probe || { IAMBIGUOUS=1; return 1; }
+    [ "$IKIND" = "$before_kind" ] && [ "$IMBYTES" = "$before_bytes" ] &&
+    [ "$IOLD" = "$before_hash" ] && [ "$IVOLBYTES" = "$before_volume" ] || { IAMBIGUOUS=1; return 1; }
 }
 install_checkpoint() {
     [ -d "$IBACK" ] && [ ! -L "$IBACK" ] || return 1
@@ -541,6 +545,11 @@ install_checkpoint() {
     sync
 }
 install_prepare_volume() {
+    local need="$((ISIZE / 1024 + 8192))"
+    # A fresh 160 MiB image is copied into /data in full. Check this before
+    # creating it so a capacity refusal can restore the OEM backups safely.
+    [ "$IKIND" = absent ] && need="$((need + 163840))"
+    [ "$IFREE" -ge "$need" ] || return 1
     if [ "$IKIND" = existing ]; then
         target_clear && find_overlay && e2fsck -fn "$D1" >/dev/null 2>&1 || return 1
         [ "$(wc -c < "$D1")" = "$IVOLBYTES" ] || return 1
