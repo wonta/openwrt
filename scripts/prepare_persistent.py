@@ -50,6 +50,7 @@ files = {
     "usr/sbin/ckb01-level-led": True,
     "etc/init.d/ckb01-level-led": True,
     "etc/uci-defaults/98-ckb01-leds": True,
+    "etc/rc.button/BTN_0": True,
 }
 for rel, executable in files.items():
     src = REPO / "persistent/overlay" / rel
