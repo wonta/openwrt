@@ -47,7 +47,16 @@ ckb01_create_namespace() (
     # never remove an older namespace, the legacy upper/work, or a marker.
     trap 'if [ -n "$stage" ]; then rm -rf -- "$stage"; fi' EXIT
     mkdir "$stage/upper" "$stage/work" || exit 1
-    for d in $CKB01_PERSIST_DIRS; do mkdir "$stage/upper/$d" "$stage/work/$d" || exit 1; done
+    for d in $CKB01_PERSIST_DIRS; do
+        mkdir "$stage/upper/$d" "$stage/work/$d" || exit 1
+        # Overlay upper directories must retain the public modes of /rom.
+        # Keep /root private while allowing non-root system services to traverse
+        # the other merged system directories.
+        case "$d" in
+            root) chmod 750 "$stage/upper/$d" || exit 1;;
+            *) chmod 755 "$stage/upper/$d" || exit 1;;
+        esac
+    done
     if [ "$mode" != fresh ]; then
         # Explicit opt-in import; validate UCI syntax, not a complete compatibility
         # guarantee. Network/firewall/DHCP stay the reviewed defaults, to avoid
