@@ -20,9 +20,11 @@
 
 源文件与 GitHub Action 引用已固定提交。OpenWrt 下载源码按其 Makefile 里的 hash 核验。GitHub-hosted Ubuntu 的宿主依赖版本会随 runner 镜像变化，因此记录 dpkg 包清单而不宣称可以做到逐字节可复现。缓存仅使用固定源码锁对应的 OpenWrt 公开下载目录 dl，不导入未精确匹配的旧缓存。保存前核对常规文件、名称、固定公开源码中列出的下载哈希、板级数据排除哈希和3GB上限；未列明或不合格的下载不保存缓存；不缓存板级归档/生成数据、编译产物、设备数据或凭据。缓存安全检查不阻碍固件编译及发布。
 
-## 持久化版是独立目标，不是 RAM 镜像改名
+## 持久化统一候选
 
-见 [升级及持久化兼容门禁](UPGRADE.md) 和 [persistent-build-status.json](persistent-build-status.json)。当前不输出伪造的 persistent ITB：现有 askbox 96MiB overlay 格式与公开构建基线的设置恢复机制并不相同，完整兼容移植和实际恢复尚未证实。RAM 验收通过后，另行实现并验证持久化启动，不自动写入或删除原设备内容。
+持久化目标使用独立构建脚本 `scripts/build-persistent.sh` 和工作流 `.github/workflows/ckb01-persistent.yml`。当前分支加入了统一安装器：先把两份已知原厂备份复制并校验到 U 盘，再释放 `/data` 空间，并将现有96MiB overlay 扩至160MiB。对应步骤和回退边界见 [PERSISTENT.md](PERSISTENT.md)。
+
+本分支源码尚未经过完整 GitHub Actions 预检、编译和最终 FIT 验收，也没有实机写入验证。不得把源码修改当作已生成固件或已修好路由器。只有同一提交的工作流全部通过后，才可把生成的候选 ITB 用于下一步验收。
 
 ## 仅在获得许可后进行的实机对照
 
