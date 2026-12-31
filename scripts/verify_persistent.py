@@ -210,9 +210,9 @@ for lang in ("zh-cn", "zh-tw", "ja"):
         require(len(hits) == 1, f"Missing or ambiguous language file: {name}")
         actual_file = run("unsquashfs", "-cat", sq_path, hits[0])
         require(len(actual_file) > 0, f"Empty language file: {name}")
-for pkg in ("kmod-usb-storage", "kmod-fs-vfat", "kmod-fs-ext4", "e2fsprogs", "iperf3", "coreutils-stat", "coreutils-od"):
+for pkg in ("kmod-usb-storage", "kmod-fs-vfat", "kmod-fs-ext4", "e2fsprogs", "resize2fs", "iperf3", "coreutils-stat", "coreutils-od"):
     require(pkg in pkgs, f"Required persistent manifest entry missing: {pkg}")
-for name in ("bin/stat", "usr/bin/od", "usr/libexec/stat-coreutils", "usr/libexec/od-coreutils"):
+for name in ("bin/stat", "usr/bin/od", "usr/libexec/stat-coreutils", "usr/libexec/od-coreutils", "usr/sbin/resize2fs"):
     require(name in files, f"Required persistent command missing: {name}")
 for pkg in ("kmod-usb-storage-uas", "block-mount", "blockd", "uboot-envtools"):
     require(pkg not in pkgs, f"Forbidden manifest entry: {pkg}")

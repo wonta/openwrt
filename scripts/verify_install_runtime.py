@@ -68,7 +68,9 @@ ap.add_argument("rootfs",type=P)
 group=ap.add_mutually_exclusive_group(required=True)
 group.add_argument("--pinned-fit",type=P,help="same-lock prior public FIT; stamp disposable copy")
 group.add_argument("--actual-fit",type=P,help="final production FIT (already stamped)")
+ap.add_argument("--preflight-resize2fs",type=P,help="static ARM64 tool from locked e2fsprogs source; pinned fixture only")
 a=ap.parse_args()
+req(bool(a.pinned_fit)==bool(a.preflight_resize2fs),"preflight resize2fs is required only with the pinned older FIT")
 release=(a.rootfs/"etc/ckb01-release").read_text()
 build=re.search(r"^Version: (persistent-candidate-[0-9]+-[0-9]+)$",release,re.M)
 commit=re.search(r"^Repository commit: ([0-9a-f]{40})$",release,re.M)
@@ -81,6 +83,7 @@ with tempfile.TemporaryDirectory(prefix="ckb01-installer-target-") as td:
     shutil.copyfile(a.rootfs/"etc/ckb01-release",root/"rom/etc/ckb01-release")
     (root/"proc/self/mountinfo").write_text("")
     (root/"proc/swaps").write_text("")
+    (root/"proc/mounts").write_text("")
     if a.pinned_fit:
         for name in ("ckb01-install.sh","ckb01-install-fit.sh","ckb01-install-transaction.sh","ckb01-persist.sh"):
             dst=root/"lib/functions"/name
@@ -90,6 +93,14 @@ with tempfile.TemporaryDirectory(prefix="ckb01-installer-target-") as td:
         req(not cli.is_symlink(),"unexpected CLI symlink")
         shutil.copyfile(REPO/"persistent/overlay/usr/sbin/ckb01-persist",cli)
         cli.chmod(0o755)
+        # Only the disposable previous rootfs receives the same-source ARM64
+        # fixture helper. Never replace or inject a binary into the final FIT.
+        dst=root/"usr/sbin/resize2fs"
+        req(not dst.exists() and not dst.is_symlink(),"expected pinned rootfs without resize2fs")
+        req(a.preflight_resize2fs.is_file() and not a.preflight_resize2fs.is_symlink(),"invalid preflight helper")
+        shutil.copyfile(a.preflight_resize2fs,dst)
+        dst.chmod(0o755)
+        print("Preflight: static ARM64 e2fsprogs 1.47.4 resize2fs; final FIT uses its shipped binary")
     # For final FIT, never replace real shipped helpers.
     for name in ("ckb01-install.sh","ckb01-install-fit.sh","ckb01-install-transaction.sh","ckb01-persist.sh"):
         req((root/"lib/functions"/name).read_bytes()==(REPO/"persistent/overlay/lib/functions"/name).read_bytes(),"target helper mismatch")
@@ -118,7 +129,8 @@ with tempfile.TemporaryDirectory(prefix="ckb01-installer-target-") as td:
     req(list(bundle.iterdir()) == [itb],"single-file install bundle")
     script=(REPO/"tests/test_target_install.sh").read_text()
     (root/"tmp/test-target-install.sh").write_text(script)
-    run=subprocess.run(["sudo","chroot","--userspec="+str(os.getuid())+":"+str(os.getgid()),str(root),"/bin/sh","/tmp/test-target-install.sh",b,c,digest],capture_output=True,text=True,timeout=300)
+    shutil.copyfile(REPO/"tests/test_install_storage.sh",root/"tmp/test-install-storage.sh")
+    run=subprocess.run(["sudo","chroot","--userspec="+str(os.getuid())+":"+str(os.getgid()),str(root),"/bin/sh","/tmp/test-target-install.sh",b,c,digest],capture_output=True,text=True,timeout=600)
     print(run.stdout)
     if run.stderr: print("diagnostic:",run.stderr)
     req("segmentation fault" not in (run.stdout+run.stderr).lower() and "uncaught target signal" not in (run.stdout+run.stderr).lower(),"target signal")
