@@ -377,6 +377,113 @@ install_restore_oem_backups() {
     fi
     IOEMREMOVED=0
 }
+install_expand_existing_volume() {
+    local cmd free
+    [ "$IKIND" = existing ] || return 1
+    [ "$IVOLBYTES" = 167772160 ] && return 0
+    [ "$IVOLBYTES" = 100663296 ] || return 1
+    target_clear && find_overlay || return 1
+    [ "$(wc -c < "$D1")" = 100663296 ] &&
+    [ "$(install_hash "$D1")" = "$IOVERLAY_OLD_HASH" ] &&
+    e2fsck -fn "$D1" >/dev/null 2>&1 || return 1
+    local cmd='mkdir "'"$IREMOTE"'" && printf "%s\\n" "'"$ITOKEN"'" >"'"$IREMOTE"'/transaction.token"'
+    install_owned_remote "$cmd" >/dev/null || return 1
+    IOVERLAY_GROWN=1
+    cmd='set -e
+img=/data/ckb01-overlay.img
+g=/sys/kernel/config/usb_gadget/g1
+f=$g/functions/mass_storage.0
+c=$g/configs/c.1
+lun=$f/lun.1
+[ -f "$img" ] && [ ! -L "$img" ] && [ "$(wc -c < "$img")" = 100663296 ] &&
+[ "$(sha256sum "$img" | cut -c1-64)" = "'"$IOVERLAY_OLD_HASH"'" ] || exit 11
+[ "$(cat "$lun/file")" = "$img" ] || exit 11
+case "$(readlink "$c/f1")" in */mass_storage.0) ;; *) exit 11;; esac
+udc=$(cat "$g/UDC")
+[ -n "$udc" ] || exit 11
+printf "%s\\n" "$udc" >"'"$IREMOTE"'/overlay.udc" || exit 11
+sync || exit 11
+printf "\\n" > "$g/UDC" || exit 11
+rm "$c/f1" || exit 11
+printf "\\n" > "$lun/file" || exit 11
+truncate -s 167772160 "$img" || exit 11
+sync || exit 11
+[ "$(wc -c < "$img")" = 167772160 ] || exit 11'
+    install_owned_remote "$cmd" >/dev/null || { IAMBIGUOUS=1; return 1; }
+    cmd='set -e
+img=/data/ckb01-overlay.img
+g=/sys/kernel/config/usb_gadget/g1
+f=$g/functions/mass_storage.0
+c=$g/configs/c.1
+lun=$f/lun.1
+udc=$(cat "'"$IREMOTE"'/overlay.udc")
+[ -n "$udc" ] && [ "$(wc -c < "$img")" = 167772160 ] || exit 11
+[ ! -e "$c/f1" ] && [ ! -L "$c/f1" ] || exit 11
+printf "%s\\n" "$img" > "$lun/file" || exit 11
+ln -s "$f" "$c/f1" || exit 11
+printf "%s\\n" "$udc" > "$g/UDC" || exit 11
+sync || exit 11'
+    install_owned_remote "$cmd" >/dev/null || { IAMBIGUOUS=1; return 1; }
+    install_wait_disk && find_overlay && target_clear || { IAMBIGUOUS=1; return 1; }
+    [ "$OVLSECTORS" = 327680 ] || { IAMBIGUOUS=1; return 1; }
+    resize2fs "$D1" >/dev/null 2>&1 || { IAMBIGUOUS=1; return 1; }
+    e2fsck -fn "$D1" >/dev/null 2>&1 || { IAMBIGUOUS=1; return 1; }
+    info="$(install_remote 'df -Pk /data | awk "NR==2{print \\$4}"')" || { IAMBIGUOUS=1; return 1; }
+    case "$info" in ''|*[!0-9]*) IAMBIGUOUS=1; return 1;; esac
+    [ "$info" -ge "$((ISIZE / 1024 + 8192))" ] || return 1
+    install_read_probe && [ "$IKIND" = existing ] && [ "$IVOLBYTES" = 167772160 ] || { IAMBIGUOUS=1; return 1; }
+}
+install_restore_old_overlay() {
+    local cmd
+    [ "$IOVERLAY_GROWN" = 1 ] || return 0
+    [ -f "$IBACK/overlay-before.img" ] && [ ! -L "$IBACK/overlay-before.img" ] &&
+    [ "$(wc -c < "$IBACK/overlay-before.img")" = 100663296 ] &&
+    [ "$(install_hash "$IBACK/overlay-before.img")" = "$IOVERLAY_OLD_HASH" ] || { IAMBIGUOUS=1; return 1; }
+    target_clear || { IAMBIGUOUS=1; return 1; }
+    cmd='set -e
+img=/data/ckb01-overlay.img
+g=/sys/kernel/config/usb_gadget/g1
+f=$g/functions/mass_storage.0
+c=$g/configs/c.1
+lun=$f/lun.1
+[ -f "$img" ] && [ ! -L "$img" ] && [ "$(wc -c < "$img")" = 167772160 ] || exit 11
+[ "$(cat "$lun/file")" = "$img" ] || exit 11
+case "$(readlink "$c/f1")" in */mass_storage.0) ;; *) exit 11;; esac
+udc=$(cat "$g/UDC")
+[ -n "$udc" ] || exit 11
+printf "%s\\n" "$udc" >"'"$IREMOTE"'/overlay.restore.udc" || exit 11
+sync || exit 11
+printf "\\n" > "$g/UDC" || exit 11
+rm "$c/f1" || exit 11
+printf "\\n" > "$lun/file" || exit 11
+rm "$img" || exit 11
+sync || exit 11'
+    install_owned_remote "$cmd" >/dev/null || { IAMBIGUOUS=1; return 1; }
+    install_rpc -p "$HOST" "$IBACK/overlay-before.img" "$IREMOTE/overlay.rollback" >/dev/null 2>&1 || { IAMBIGUOUS=1; return 1; }
+    cmd='set -e
+img=/data/ckb01-overlay.img
+part="'"$IREMOTE"'/overlay.rollback"
+g=/sys/kernel/config/usb_gadget/g1
+f=$g/functions/mass_storage.0
+c=$g/configs/c.1
+lun=$f/lun.1
+[ -f "$part" ] && [ ! -L "$part" ] && [ "$(wc -c < "$part")" = 100663296 ] &&
+[ "$(sha256sum "$part" | cut -c1-64)" = "'"$IOVERLAY_OLD_HASH"'" ] || exit 11
+[ ! -e "$img" ] && [ ! -L "$img" ] || exit 11
+ln "$part" "$img" || exit 11
+rm "$part" || exit 11
+udc=$(cat "'"$IREMOTE"'/overlay.restore.udc")
+[ -n "$udc" ] || exit 11
+printf "%s\\n" "$img" > "$lun/file" || exit 11
+ln -s "$f" "$c/f1" || exit 11
+printf "%s\\n" "$udc" > "$g/UDC" || exit 11
+sync || exit 11'
+    install_owned_remote "$cmd" >/dev/null || { IAMBIGUOUS=1; return 1; }
+    install_wait_disk && find_overlay && target_clear || { IAMBIGUOUS=1; return 1; }
+    [ "$OVLSECTORS" = 196608 ] && [ "$(install_hash "$D1")" = "$IOVERLAY_OLD_HASH" ] || { IAMBIGUOUS=1; return 1; }
+    IVOLBYTES=100663296
+    IOVERLAY_GROWN=0
+}
 install_check_capacity() {
     local free need external new_image
     # Recheck /data after old OEM copies are archived and removed.
