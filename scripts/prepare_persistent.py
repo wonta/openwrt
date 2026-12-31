@@ -28,38 +28,9 @@ def put(path, data, executable=False):
         path.chmod(0o755)
 
 subprocess.run([sys.executable, str(REPO / "scripts/prepare_ram.py")], check=True)
-# Do not change other boards or generic odhcpd. board.json must agree with
-# the shipped static management LAN; the old DHCP board default disabled
-# the DHCP server during first boot.
-old = ('\tnetgear,rbs750|\\\n'
-       '\tnetgear,wax630|\\\n'
-       '\toppo,ckb01)\n'
-       '\t\tucidef_set_interface_lan "lan1 lan2" "dhcp"\n'
-       '\t\t;;')
-new = ('\tnetgear,rbs750|\\\n'
-       '\tnetgear,wax630)\n'
-       '\t\tucidef_set_interface_lan "lan1 lan2" "dhcp"\n'
-       '\t\t;;\n'
-       '\toppo,ckb01)\n'
-       '\t\tucidef_set_interface "lan" device "lan2" protocol "static" ipaddr "192.168.2.1" netmask "255.255.255.0"\n'
-       '\t\tucidef_set_interface "wan" device "lan1" protocol "dhcp"\n'
-       '\t\t;;')
-put(BOARD, replace_once(BOARD.read_text(), old, new), executable=True)
-network = OVERLAY / "etc/config/network"
-s = network.read_text()
-need("192.168.2.1" in s and "list ports 'lan2'" in s and "list ports 'lan1'" not in s, "Unexpected baseline LAN")
-need(not re.search(r"^\s*config interface ['\"]?wan['\"]?\s*$", s, re.M), "Unexpected WAN in RAM baseline")
-put(network, s.rstrip() + """
-    
-config device
-	option name 'br-wan'
-	option type 'bridge'
-	list ports 'lan1'
-
-config interface 'wan'
-	option device 'br-wan'
-	option proto 'dhcp'
-""")
+# Board-level static LAN + isolated WAN, shared with public-rootfs preflight.
+from stage_persistent_network import stage
+stage(BOARD, OVERLAY / "etc/config/network")
 release = OVERLAY / "etc/ckb01-release"
 release_text = replace_once(release.read_text(), "CKB01 RAM-only Wi-Fi candidate: NOT FOR FLASHING",
                             "CKB01 persistent Wi-Fi candidate: NOT HARDWARE VALIDATED")

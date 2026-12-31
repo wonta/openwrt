@@ -72,7 +72,7 @@ make -C "$OW" defconfig
 for key in LUCI_LANG_zh_Hans LUCI_LANG_zh_Hant LUCI_LANG_ja PACKAGE_luci PACKAGE_ckb01-heartbeat TARGET_qualcommax_ipq807x_DEVICE_oppo_ckb01; do
     grep -qx "CONFIG_$key=y" "$OW/.config" || { echo "Required setting missing: $key"; exit 1; }
 done
-for key in kmod-usb-storage kmod-fs-vfat kmod-fs-ext4 e2fsprogs iperf3; do
+for key in kmod-usb-storage kmod-fs-vfat kmod-fs-ext4 e2fsprogs iperf3 coreutils-stat coreutils-od; do
     grep -qx "CONFIG_PACKAGE_$key=y" "$OW/.config" || { echo "Required persistent package missing: $key"; exit 1; }
 done
 for key in kmod-usb-storage-uas block-mount blockd uboot-envtools; do
@@ -147,10 +147,14 @@ test "$(sha256sum "${FINAL[0]}" | awk '{print $1}')" != "$(sha256sum "$WORK/pass
 
 # Build output gate: inspect the ACTUAL final FIT and embedded rootfs.
 python3 "$ROOT/scripts/verify_persistent.py" "${FINAL[0]}" "$SQ" "${MANIFEST[0]}" "$AUDIT"
+# Keep the exact static-verified final FIT separately BEFORE later test/pack/upload gates.
+# It is NOT a candidate, and is uploaded only if the normal candidate upload fails.
+python3 "$ROOT/scripts/preserve_verified_fit.py" stage "${FINAL[0]}" "$AUDIT/persistent-audit.txt" "$WORK/verified-fit-diagnostic" ||
+    echo 'WARNING: unable to preserve static FIT checkpoint; normal verification continues' >&2
 # Execute the actual shipped target scripts in disposable copies. Exclude
 # /dev from extraction; the fixture creates only its own synthetic /dev/null.
 unsquashfs -no-progress -no-xattrs -excludes -d "$AUDIT/dhcp-rootfs" "$AUDIT/verified-rootfs.squashfs" dev
-python3 "$ROOT/scripts/verify_network_boot.py" "$AUDIT/dhcp-rootfs" --original-board "$AUDIT/02_network.before" | tee "$AUDIT/dhcp-execution.txt"
+python3 "$ROOT/scripts/verify_network_boot.py" "$AUDIT/dhcp-rootfs" --original-board "$AUDIT/02_network.before" --verify-runtime | tee "$AUDIT/dhcp-execution.txt"
 cat "$AUDIT/dhcp-execution.txt" >> "$AUDIT/persistent-audit.txt"
 mkdir "$OUT"
 install -m644 "${FINAL[0]}" "$OUT/CKB01-persistent-candidate.itb"

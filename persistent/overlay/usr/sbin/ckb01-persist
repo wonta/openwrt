@@ -33,7 +33,7 @@ get_disk() {
     # Unique SCSI whole-disk node on the already identified modem target.
     local scsi="$1" sectors="$2" name dev hex actual nodes
     [ -d "$scsi/block" ] || return 1
-    [ "$(tr -d '[:space:]' <"$scsi/vendor")" = Linux ] || return 1
+    [ "$(tr -d ' \t\r\n\v\f' <"$scsi/vendor")" = Linux ] || return 1
     case "$(cat "$scsi/model")" in File-Stor*) ;; *) return 1;; esac
     set -- "$scsi"/block/*
     [ "$#" = 1 ] && [ -e "$1" ] || return 1
@@ -83,7 +83,7 @@ target_clear() {
 }
 find_overlay() {
     D1="$(get_disk "$TARGET:1" 196608 2>/dev/null)" || return 1
-    [ "$(dd if="$D1" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d '[:space:]')" = 53ef ] || return 1
+    [ "$(dd if="$D1" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \t\r\n\v\f')" = 53ef ] || return 1
     [ "$(dd if="$D1" bs=1 skip=1144 count=16 2>/dev/null | tr -d '\000')" = ckb01-overlay ]
 }
 master_hash() {
@@ -122,11 +122,14 @@ remote_call() (
     rpc -e "$HOST" "rm -f '$name'; exit 0" >/dev/null 2>&1 || :
     exit "$rc"
 )
+# Public askbox v1.0.0's modem command uses wc -c for overlay size;
+# do not require an unverified remote stat applet. IPQ still independently
+# checks the same 96 MiB size, ext4 magic/label and actual boot SHA.
 PROBE='g=/sys/kernel/config/usb_gadget/g1
 f=$g/functions/mass_storage.0
 c=$g/configs/c.1
 img=/data/ckb01-overlay.img
-[ -f "$img" ] && [ ! -L "$img" ] && [ "$(stat -c %s "$img")" = 100663296 ] || exit 10
+[ -f "$img" ] && [ ! -L "$img" ] && [ "$(wc -c < "$img")" = 100663296 ] || exit 10
 case "$(readlink "$c/f1")" in */mass_storage.0) ;; *) exit 11;; esac
 [ -n "$(cat "$g/UDC")" ] && [ "$(cat "$f/lun.0/file")" = /run/ipqimage.bin ] || exit 11
 current=$(cat "$f/lun.1/file" 2>/dev/null)
@@ -137,7 +140,7 @@ ATTACH='g=/sys/kernel/config/usb_gadget/g1
 f=$g/functions/mass_storage.0
 c=$g/configs/c.1
 img=/data/ckb01-overlay.img
-[ -f "$img" ] && [ ! -L "$img" ] && [ "$(stat -c %s "$img")" = 100663296 ] || exit 10
+[ -f "$img" ] && [ ! -L "$img" ] && [ "$(wc -c < "$img")" = 100663296 ] || exit 10
 case "$(readlink "$c/f1")" in */mass_storage.0) ;; *) exit 11;; esac
 udc=$(cat "$g/UDC")
 [ -n "$udc" ] && [ "$(cat "$f/lun.0/file")" = /run/ipqimage.bin ] || exit 11

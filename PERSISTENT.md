@@ -5,6 +5,7 @@
 ## 兼容范围
 
 - 沿用已安装 askbox v1.0.0 的 SDX55 35MiB FAT 启动卷和既有 96MiB ext4 镜像 `/data/ckb01-overlay.img`。只识别同一 SCSI target 上符合容量、标识和标签的 LUN0/LUN1。
+- 旧SDX55 modem以原公开askbox已使用的 `wc -c` 核对既有镜像大小，IPQ仍独立验证容量、ext4魔数/label、同一SCSI target与启动卷SHA。
 - 原 `upper/`、`work/`、`.reset`、`.ckb01-release` 保留，不把旧内核模块和程序覆盖到新系统。新上层位于 `wonta-persistent/v1/<build-id>/upper/<dir>` 与 `work/<dir>`。
 - 旧 OEM 通用通信运行库只从固定 SHA256 的**公开** askbox v1.0.0 ITB 提取13项精确白名单。原设备私有备份、设备专属 ART、IMEI、密码不进入构建或仓库。再分发权没有独立确认，不宣称已获授权。
 - 新固件只在现有 marker 与当前候选 ID、实际 LUN0 ITB SHA256 一致时打开 ext4 写入；未激活或身份/清洁状态/容量不符时退回 RAM。挂载卷为 `/mnt/ckb01-persist`，不覆盖 hybrid RAM 的 `/overlay`。
@@ -28,3 +29,8 @@ CKB01 独立板级 LAN2 静态地址 192.168.2.1，DHCP 服务器保留；LAN1 �
 ## 仍未证实的问题
 
 有线 MAC 缺失或重复的真实来源、LAN1 实机收发、FDT fixup 警告具体节点、DFS 实际频率与 CAC 状态、HTT event 48 的含义、strings broken pipe 原始调用。现有无线改动在 RAM 候选上得到实测；暂不盲改射频固件、BDF 或内核其他路径。
+
+## 离线快速预检和诊断保全
+
+预检使用固定SHA的已公开同锁RAM候选提取真实根文件系统，并通过与生产构建相同的板级/网络配置变更，以runner ARM binfmt执行八组DHCP正反例、重复执行和命名空间实际UCI检查；验证真实BusyBox空白处理等行为。完整候选仍必须从实际最终FIT再次执行这些门禁，并检查stat/od、iperf3、e2fsck -fn及合成卷字节不变。
+如果静态最终FIT已通过、之后未成功上传正常候选，尽量将相同FIT保存为独立诊断Artifact（NOT_FOR_INSTALL、STATIC_FINAL_FIT_CHECKPOINT_DIAGNOSTIC_ONLY）；它不是Release候选，不能刷写。正常候选上传成功时不另传此诊断，Release和SHA门限不变。runner被取消或失联时不保证有诊断产物。

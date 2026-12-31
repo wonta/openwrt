@@ -37,7 +37,10 @@ jobs:
           for p in pathlib.Path('scripts').glob('*.py'):
               compile(p.read_bytes(), str(p), 'exec')
           PY
-          sudo apt-get update && sudo apt-get install -y zstd libzstd1 e2fsprogs
+          sudo apt-get update && sudo apt-get install -y zstd libzstd1 e2fsprogs squashfs-tools qemu-user-static binfmt-support
+          sudo update-binfmts --enable qemu-aarch64
+          test -r /proc/sys/fs/binfmt_misc/qemu-aarch64
+          grep -qx enabled /proc/sys/fs/binfmt_misc/qemu-aarch64
           python3 -m unittest discover -s tests -v
           bash -n tests/test_persistent_namespace.sh
           bash -n tests/test_persistent_boot_mock.sh
@@ -75,12 +78,26 @@ jobs:
             bash tests/test_persistent_namespace.sh persistent/overlay/lib/functions/ckb01-persist.sh &&
             bash tests/test_persistent_boot_mock.sh persistent/overlay/usr/sbin/ckb01-persist
           } 2>&1 | tee preflight-diagnostics/persistent-fixture.log
+      - name: Verify actual ARM network and namespace against same-lock public RAM target
+        run: |
+          set -Eeuo pipefail
+          mkdir -p preflight-diagnostics
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          curl -fsSL https://github.com/wonta/openwrt/releases/download/candidate-52803177208-1/CKB01-RAM-NSS-candidate.itb -o "$work/public-ram.itb"
+          python3 scripts/extract_ram_rootfs.py --itb "$work/public-ram.itb" --out "$work/rootfs.squashfs"
+          unsquashfs -no-progress -no-xattrs -excludes -d "$work/rootfs" "$work/rootfs.squashfs" dev
+          python3 scripts/stage_persistent_network.py --board "$work/rootfs/etc/board.d/02_network" --network "$work/rootfs/etc/config/network" --original-board "$work/02_network.before"
+          python3 scripts/verify_network_boot.py "$work/rootfs" --original-board "$work/02_network.before" --helper-file persistent/overlay/lib/functions/ckb01-persist.sh | tee preflight-diagnostics/target-network-fixture.log
       - name: Preserve preflight fixture log even on failure
         if: always()
         run: |
           mkdir -p preflight-diagnostics
           if [ ! -s preflight-diagnostics/persistent-fixture.log ]; then
             printf '%s\n' 'Synthetic ext4 fixture did not start; inspect preflight steps.' > preflight-diagnostics/persistent-fixture.log
+          fi
+          if [ ! -s preflight-diagnostics/target-network-fixture.log ]; then
+            printf '%s\n' 'Public RAM target fixture did not start or finish; inspect preflight steps.' > preflight-diagnostics/target-network-fixture.log
           fi
       - name: Upload fixture diagnostics (log only)
         if: always()
@@ -89,7 +106,9 @@ jobs:
           name: ckb01-persistent-fixture-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: error
           retention-days: 7
-          path: preflight-diagnostics/persistent-fixture.log
+          path: |
+            preflight-diagnostics/persistent-fixture.log
+            preflight-diagnostics/target-network-fixture.log
       - name: Record board-data provenance
         run: |
           printf '%s\n' 'The generic CKB01 board-data source and SHA256 are recorded in source-lock.json. Public redistribution permission has not been independently verified; this is a provenance notice, not a claim of authorization.' >> "$GITHUB_STEP_SUMMARY"
@@ -296,6 +315,7 @@ jobs:
           PY
           sha256sum -c --strict SHA256SUMS
       - name: Upload explicit verified candidate assets
+        id: candidate_upload
         if: success() && steps.compile.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -320,6 +340,33 @@ jobs:
             release-out/persistent-build-status.json
             release-out/persistent-audit.txt
             release-out/runtime-lock.json
+
+
+      - name: Check static FIT checkpoint (never a release candidate)
+        id: fit_diagnosis
+        if: always() && !cancelled() && steps.candidate_upload.outcome != 'success'
+        run: |
+          set -Eeuo pipefail
+          dir=build-work/verified-fit-diagnostic
+          if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
+            printf '%s\n' 'ready=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 scripts/preserve_verified_fit.py check "$dir"
+          printf '%s\n' 'ready=true' >> "$GITHUB_OUTPUT"
+      - name: Preserve exact static FIT only as a NOT_FOR_INSTALL diagnosis
+        if: always() && !cancelled() && steps.candidate_upload.outcome != 'success' && steps.fit_diagnosis.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ckb01-persistent-UNVERIFIED-FIT-do-not-install-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          path: |
+            build-work/verified-fit-diagnostic/CKB01-persistent-UNVERIFIED-FIT-do-not-install.itb
+            build-work/verified-fit-diagnostic/persistent-audit-static.txt
+            build-work/verified-fit-diagnostic/UNVERIFIED-STATUS.json
+            build-work/verified-fit-diagnostic/SHA256SUMS
 
 
   prerelease:
