@@ -123,4 +123,4 @@ with tempfile.TemporaryDirectory(prefix="ckb01-installer-target-") as td:
     if run.stderr: print("diagnostic:",run.stderr)
     req("segmentation fault" not in (run.stdout+run.stderr).lower() and "uncaught target signal" not in (run.stdout+run.stderr).lower(),"target signal")
     req(run.returncode==0,"actual target installer fixture failed")
-print("PASS single-ITB target installer input, FIT layout/identity, optional explicit checksum, and new 96MiB regular ext4 fixture")
+print("PASS single-ITB target installer input, FIT layout/identity, optional explicit checksum, and new 160MiB ext4 plus 96-to-160MiB growth fixture")
