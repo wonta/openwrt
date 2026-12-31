@@ -1,11 +1,6 @@
 name: CKB01 unified installation candidate
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/ckb01-persistent.yml
   workflow_dispatch:
     inputs:
       preflight_only:
@@ -169,7 +164,7 @@ jobs:
 
   build:
     needs: preflight
-    if: needs.preflight.result == 'success' && (github.event_name == 'push' || !inputs.preflight_only)
+    if: needs.preflight.result == 'success' && !inputs.preflight_only
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     cache-mode: write
@@ -204,14 +199,14 @@ jobs:
       - name: Restore public source downloads only
         id: dl_cache
         continue-on-error: true
-        if: (github.event_name == 'push' || inputs.use_cache)
+        if: inputs.use_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: build-work/openwrt/dl
           # Shared only with the existing RAM job, on identical pinned-source key.
           key: ${{ runner.os }}-ckb01-public-dl-v2-${{ hashFiles('source-lock.json','feeds.fixed.conf','config-ram.fragment','9521-wifi-ath11k-apply-the-160-MHz-NSS-ratio-to-the-radio.patch','scripts/build-ram.sh','scripts/prepare_ram.py') }}
       - name: Reject a non-exact source cache match
-        if: (github.event_name == 'push' || inputs.use_cache) && steps.dl_cache.outputs.cache-hit != 'true'
+        if: inputs.use_cache && steps.dl_cache.outputs.cache-hit != 'true'
         run: |
           # Never import a prefix-matched cache from another source lock.
           rm -rf -- build-work/openwrt/dl
@@ -264,7 +259,7 @@ jobs:
       - name: Verify public download cache boundary and size
         id: cache_size
         continue-on-error: true
-        if: (github.event_name == 'push' || inputs.use_cache) && steps.dl_cache.outputs.cache-hit != 'true'
+        if: inputs.use_cache && steps.dl_cache.outputs.cache-hit != 'true'
         run: |
           set -Eeuo pipefail
           python3 - <<'PY'
@@ -327,7 +322,7 @@ jobs:
           PY
       - name: Save public source downloads only
         continue-on-error: true
-        if: (github.event_name == 'push' || inputs.use_cache) && steps.dl_cache.outputs.cache-hit != 'true' && steps.cache_size.outputs.save == 'true'
+        if: inputs.use_cache && steps.dl_cache.outputs.cache-hit != 'true' && steps.cache_size.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: build-work/openwrt/dl
