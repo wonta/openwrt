@@ -131,6 +131,9 @@ def case(root, model, revision):
     before=r("uci export network")
     r("CFG=/etc/board.json /bin/sh /etc/board.d/02_network")
     board=json.loads((f/"etc/board.json").read_text())
+    system = f/"etc/config/system"
+    if model=="oppo,ckb01" and revision=="new":
+        require(not system.exists() or system.stat().st_size == 0, "Expected a clean system config fixture")
     r("/bin/config_generate")
     require(r("uci export network")==before,"config_generate unexpectedly changed embedded network")
     r(APPLY_DEFAULT)
@@ -143,6 +146,20 @@ def case(root, model, revision):
     require(r("uci export dhcp")==dhcp and r("uci changes dhcp")=="","second boot changed DHCP config")
     if model=="oppo,ckb01" and revision=="new":
         r(APPLETS)
+        require(get("'system.@system[0].timezone'")=="JST-9" and
+          get("'system.@system[0].zonename'")=="Asia/Tokyo", "Fresh system is not Tokyo local time")
+        # Exercise the target's existing /etc/TZ -> /tmp/TZ mechanism without
+        # invoking system init (which would set hostname/hardware clock).
+        require(r("""unset TZ; printf '%s\n' "$(uci -q get 'system.@system[0].timezone')" > /tmp/TZ; date +%z""")=="+0900",
+                "Actual target Tokyo UTC offset is incorrect")
+        # A user-chosen timezone in an already populated system must survive.
+        r("""set -e; uci set "system.@system[0].timezone=GMT0"; uci set "system.@system[0].zonename=UTC"; uci commit system""")
+        require(r("uci changes system")=="","Unexpected uncommitted system config")
+        customised = r("uci export system")
+        r("/bin/config_generate")
+        require(r("uci changes system")=="" and r("uci export system")==customised and get("'system.@system[0].timezone'")=="GMT0" and
+          get("'system.@system[0].zonename'")=="UTC", "Existing timezone unexpectedly overridden")
+        print("PASS actual target fresh Tokyo JST +0900 and existing timezone preserved")
         require(get("network.lan.proto")=="static" and get("network.lan.device")=="br-lan"
           and get("network.lan.ipaddr")=="192.168.2.1" and get("network.lan.netmask")=="255.255.255.0",
           "Incorrect embedded LAN")

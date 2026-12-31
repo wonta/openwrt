@@ -4,7 +4,7 @@ SoftBank Air Terminal 5 (OPPO CKB01) independent OpenWrt firmware and GitHub Act
 
 ## Current unified installation candidate
 
-The same complete candidate ITB is designed for both devices without an existing persistent volume and devices with a verified compatible CKB01 storage layout. It includes an explicit local installer; it does not automatically install a firmware simply because a USB drive is connected.
+The same complete candidate ITB is designed for both devices without an existing persistent volume and devices with a verified compatible CKB01 storage layout. The single-file installer revision uses one ITB in the USB root and one explicit local install command; it does not automatically install simply because a USB drive is connected. Earlier published candidates retain their original installer requirements.
 
 - [Installation and persistence guide (中文)](PERSISTENT.md)
 - [Upgrade and recovery boundaries](UPGRADE.md)

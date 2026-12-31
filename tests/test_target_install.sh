@@ -8,7 +8,7 @@ BUILD="$1"; commit="$2"; sha="$3"
 d=/tmp/bundle
 expect="$BUILD $commit oppo,ckb01"
 f="$d/CKB01-persistent-candidate.itb"
-for cmd in awk basename cat chmod cp cut dd df grep head id ln mkdir mktemp mv readlink rm rmdir sed sha256sum sleep sync timeout tr wc e2fsck mkfs.ext4 ip mknod mount umount modprobe uci stat od printf jsonfilter; do
+for cmd in awk basename cat chmod cp cut dd df grep head id ln mkdir mktemp mv readlink rm rmdir sed sha256sum sleep sync timeout tr wc e2fsck mkfs.ext4 ip mknod mount umount modprobe uci stat od printf; do
     command -v "$cmd" >/dev/null || { echo "missing $cmd"; exit 1; }
 done
 ckb01_fit_boot_layout "$f"
@@ -21,25 +21,44 @@ for bad in /tmp/minimal-invalid.itb /tmp/late-duplicate.itb; do
         echo "malformed FIT accepted: $bad"; exit 1
     fi
 done
-install_verify_bundle "$d" "$sha"
+# The primary path really has only one file and no sidecars.
+[ ! -e "$d/SHA256SUMS" ] && [ ! -e "$d/version.json" ] || exit 1
 install_verify_bundle "$d" ""
-[ "$ICANDIDATE" = "$sha" ]
-mv "$f" "$d/CKB01-install.ram"
+[ "$ICANDIDATE" = "$sha" ] && [ "$IINPUT" = "$f" ] || exit 1
 install_verify_bundle "$d" "$sha"
+[ "$ICANDIDATE" = "$sha" ] || exit 1
+mv "$f" "$d/CKB01-install.ram"
+install_verify_bundle "$d" ""
+[ "$ICANDIDATE" = "$sha" ] && [ "$IINPUT" = "$d/CKB01-install.ram" ] || exit 1
+# Unrelated old diagnostic sidecars are not input requirements.
+printf 'not a manifest\n' > "$d/SHA256SUMS"
+install_verify_bundle "$d" ""
+printf 'not JSON\n' > "$d/version.json"
+install_verify_bundle "$d" ""
+rm "$d/SHA256SUMS" "$d/version.json"
 cp "$d/CKB01-install.ram" "$d/duplicate.itb"
-if install_verify_bundle "$d" "$sha"; then exit 1; fi
+if install_verify_bundle "$d" ""; then exit 1; fi
 rm "$d/duplicate.itb"
 if install_verify_bundle "$d" "$(printf '%064d' 0)"; then exit 1; fi
-cp "$d/SHA256SUMS" "$d/manifest.saved"
-cat "$d/manifest.saved" >> "$d/SHA256SUMS"
-if install_verify_bundle "$d" "$sha"; then exit 1; fi
-mv "$d/manifest.saved" "$d/SHA256SUMS"
+if install_verify_bundle "$d" malformed-sha; then exit 1; fi
+saved_build="$BUILD"; BUILD="$BUILD-wrong"
+if install_verify_bundle "$d" ""; then exit 1; fi
+BUILD="$saved_build"
 mv "$d/CKB01-install.ram" /tmp/original-fit
+if install_verify_bundle "$d" ""; then exit 1; fi
 ln -s /tmp/original-fit "$d/CKB01-install.ram"
-if install_verify_bundle "$d" "$sha"; then exit 1; fi
+if install_verify_bundle "$d" ""; then exit 1; fi
 rm "$d/CKB01-install.ram"
+# Reject both malicious FIT structures through the no-argument installer,
+# rather than merely checking the parser entrypoint.
+for bad in /tmp/minimal-invalid.itb /tmp/late-duplicate.itb /tmp/malformed-fit; do
+    cp "$bad" "$d/CKB01-install.ram"
+    if install_verify_bundle "$d" ""; then echo "malformed single FIT accepted: $bad"; exit 1; fi
+    rm "$d/CKB01-install.ram"
+done
 mv /tmp/original-fit "$d/CKB01-install.ram"
 install_verify_bundle "$d" "$sha"
+[ "$ICANDIDATE" = "$sha" ] || exit 1
 # Fresh regular file only; actual mke2fs/e2fsck and label checks.
 f=/tmp/install-new-96MiB.img
 [ ! -e "$f" ] && [ ! -L "$f" ]
@@ -59,4 +78,4 @@ if ln /tmp/malformed-fit /tmp/install-link 2>/dev/null; then exit 1; fi
 if ckb01-persist install malformed-sha; then exit 1; fi
 if ckb01-persist install; then exit 1; fi
 [ "$(ckb01-persist status)" = "RAM only" ]
-echo 'PASS exact target FIT identity, scan, checksum, manifest, malformed/link negative cases, regular ext4 and no-clobber fixture'
+echo 'PASS exact target single ITB, no-argument install, optional SHA, FIT identity, malformed/link negative cases, regular ext4 and no-clobber fixture'

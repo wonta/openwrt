@@ -48,6 +48,7 @@ jobs:
           sh -n tests/test_install_transaction.sh
           bash -n tests/test_install_images.sh
           sh -n tests/test_target_install.sh
+          bash -n tests/test_overlay_permissions.sh
           sh -n persistent/overlay/lib/functions/ckb01-install-fit.sh
           sh -n persistent/overlay/lib/functions/ckb01-install-transaction.sh
           find persistent/overlay -type f -print0 | while IFS= read -r -d '' path; do
@@ -93,7 +94,7 @@ jobs:
           curl -fsSL https://github.com/wonta/openwrt/releases/download/candidate-52803177208-1/CKB01-RAM-NSS-candidate.itb -o "$work/public-ram.itb"
           python3 scripts/extract_ram_rootfs.py --itb "$work/public-ram.itb" --out "$work/rootfs.squashfs"
           unsquashfs -no-progress -no-xattrs -excludes -d "$work/rootfs" "$work/rootfs.squashfs" dev
-          python3 scripts/stage_persistent_network.py --board "$work/rootfs/etc/board.d/02_network" --network "$work/rootfs/etc/config/network" --original-board "$work/02_network.before"
+          python3 scripts/stage_persistent_network.py --board "$work/rootfs/etc/board.d/02_network" --network "$work/rootfs/etc/config/network" --config-generate "$work/rootfs/bin/config_generate" --original-board "$work/02_network.before"
           python3 scripts/verify_network_boot.py "$work/rootfs" --original-board "$work/02_network.before" --helper-file persistent/overlay/lib/functions/ckb01-persist.sh | tee preflight-diagnostics/target-network-fixture.log
       - name: Verify unified transaction and actual ARM installer before compile
         run: |
@@ -109,6 +110,7 @@ jobs:
           python3 scripts/extract_persistent_rootfs.py --itb "$work/public-persistent.itb" --out "$work/rootfs.squashfs"
           unsquashfs -no-progress -no-xattrs -excludes -d "$work/rootfs" "$work/rootfs.squashfs" dev
           python3 scripts/verify_install_runtime.py "$work/rootfs" --pinned-fit "$work/public-persistent.itb" 2>&1 | tee preflight-diagnostics/target-installer-fixture.log
+          bash tests/test_overlay_permissions.sh "$work/rootfs.squashfs" persistent/overlay/lib/functions/ckb01-persist.sh 2>&1 | tee -a preflight-diagnostics/target-installer-fixture.log
       - name: Preserve preflight fixture log even on failure
         if: always()
         run: |

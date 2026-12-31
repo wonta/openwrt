@@ -30,7 +30,7 @@ def put(path, data, executable=False):
 subprocess.run([sys.executable, str(REPO / "scripts/prepare_ram.py")], check=True)
 # Board-level static LAN + isolated WAN, shared with public-rootfs preflight.
 from stage_persistent_network import stage
-stage(BOARD, OVERLAY / "etc/config/network")
+stage(BOARD, OVERLAY / "etc/config/network", OW / "package/base-files/files/bin/config_generate")
 release = OVERLAY / "etc/ckb01-release"
 release_text = replace_once(release.read_text(), "CKB01 RAM-only Wi-Fi candidate: NOT FOR FLASHING",
                             "CKB01 persistent Wi-Fi candidate: NOT HARDWARE VALIDATED")

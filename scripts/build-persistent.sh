@@ -160,6 +160,9 @@ python3 "$ROOT/scripts/verify_network_boot.py" "$AUDIT/dhcp-rootfs" --original-b
 cat "$AUDIT/dhcp-execution.txt" >> "$AUDIT/persistent-audit.txt"
 python3 "$ROOT/scripts/verify_install_runtime.py" "$AUDIT/dhcp-rootfs" --actual-fit "${FINAL[0]}" 2>&1 | tee "$AUDIT/installer-execution.txt"
 cat "$AUDIT/installer-execution.txt" >> "$AUDIT/persistent-audit.txt"
+# Actual mounted OverlayFS permissions and real non-root ARM ubusd exec.
+bash "$ROOT/tests/test_overlay_permissions.sh" "$AUDIT/verified-rootfs.squashfs" "$ROOT/persistent/overlay/lib/functions/ckb01-persist.sh" 2>&1 | tee "$AUDIT/overlay-permission-execution.txt"
+cat "$AUDIT/overlay-permission-execution.txt" >> "$AUDIT/persistent-audit.txt"
 mkdir "$OUT"
 install -m644 "${FINAL[0]}" "$OUT/CKB01-persistent-candidate.itb"
 install -m644 "${MANIFEST[0]}" "$OUT/manifest.txt"

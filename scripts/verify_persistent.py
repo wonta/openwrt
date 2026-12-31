@@ -137,6 +137,15 @@ allowed_runtime_nodes = expected | {prefix, prefix + "/bin", prefix + "/lib"}
 require({p for p in files if p == prefix or p.startswith(prefix + "/")} == allowed_runtime_nodes,
         "OEM runtime tree is not exactly the locked public closure")
 long_listing = text("unsquashfs", "-lln", sq_path).splitlines()
+# Upper directory metadata must match the actual ROM directories it overlays.
+# The fixed modes in ckb01_create_namespace are verified against final bytes,
+# not against the unprivileged host user who built/extracted the files.
+for dirname in ("etc", "root", "opt", "bin", "lib", "sbin", "usr", "www", "etc/config"):
+    node = "squashfs-root/" + dirname
+    hits = [line for line in long_listing if line.endswith(" " + node)]
+    mode = "drwxr-x---" if dirname == "root" else "drwxr-xr-x"
+    require(len(hits) == 1 and re.match(r"^" + mode + r"\s+0/0\s+", hits[0]),
+            "ROM directory metadata differs from persistent upper: " + dirname)
 for name, item in runtime["files"].items():
     node = "squashfs-root/" + prefix + "/" + name
     hits = [line for line in long_listing if line.endswith(" " + node)]
@@ -168,6 +177,13 @@ wifi_generator = actual("lib/wifi/mac80211.uc")
 require("country = 'JP';\n\t\tdefaults = null;" in wifi_generator and
         "set ${si}.disabled='${defaults ? 0 : 1}'" in wifi_generator,
         "JP and default disabled wireless generation are not present")
+defaults = actual("bin/config_generate")
+require(defaults.count("set system.@system[-1].timezone='JST-9'") == 1 and
+        defaults.count("set system.@system[-1].zonename='Asia/Tokyo'") == 1 and
+        "set system.@system[-1].timezone='GMT0'" not in defaults and
+        "set system.@system[-1].zonename='UTC'" not in defaults and
+        "if [ ! -s /etc/config/system ]; then" in defaults,
+        "Tokyo fresh-system defaults missing")
 network = actual("etc/config/network")
 require("192.168.2.1" in network and
         network.count("list ports 'lan2'") == 1 and

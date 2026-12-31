@@ -3,7 +3,7 @@
 Only ordinary synthetic files. Never mounts a real filesystem or calls an OEM
 or physical-device entrypoint. Host-side FIT stamping uses the production helper.
 """
-import argparse, hashlib, json, os, pathlib, re, shutil, struct, subprocess, tempfile
+import argparse, hashlib, os, pathlib, re, shutil, struct, subprocess, tempfile
 P = pathlib.Path
 REPO=P(__file__).resolve().parents[1]
 def req(x,msg):
@@ -113,11 +113,9 @@ with tempfile.TemporaryDirectory(prefix="ckb01-installer-target-") as td:
     subprocess.run(["dtc","-I","dts","-O","dtb","-o",str(minimal),str(dts)],check=True)
     subprocess.run(["sh",str(REPO/"scripts/stamp_install_fit.sh"),str(minimal),b,c],check=True)
     duplicate_late_marker(itb,root/"tmp/late-duplicate.itb")
-    version=bundle/"version.json"
-    version.write_text(json.dumps({"version":b,"repository_commit":c,"compiler_step_outcome":"success"}))
-    checksum=bundle/"SHA256SUMS"
+    # Install disk fixture intentionally contains ONLY the actual FIT.
     digest=sha(itb)
-    checksum.write_text(f"{digest}  {itb.name}\n{sha(version)}  {version.name}\n")
+    req(list(bundle.iterdir()) == [itb],"single-file install bundle")
     script=(REPO/"tests/test_target_install.sh").read_text()
     (root/"tmp/test-target-install.sh").write_text(script)
     run=subprocess.run(["sudo","chroot","--userspec="+str(os.getuid())+":"+str(os.getgid()),str(root),"/bin/sh","/tmp/test-target-install.sh",b,c,digest],capture_output=True,text=True,timeout=300)
@@ -125,4 +123,4 @@ with tempfile.TemporaryDirectory(prefix="ckb01-installer-target-") as td:
     if run.stderr: print("diagnostic:",run.stderr)
     req("segmentation fault" not in (run.stdout+run.stderr).lower() and "uncaught target signal" not in (run.stdout+run.stderr).lower(),"target signal")
     req(run.returncode==0,"actual target installer fixture failed")
-print("PASS target installer input, FIT layout/identity, explicit checksum, and new 96MiB regular ext4 fixture")
+print("PASS single-ITB target installer input, FIT layout/identity, optional explicit checksum, and new 96MiB regular ext4 fixture")

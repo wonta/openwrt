@@ -47,15 +47,14 @@ ckb01_create_namespace() (
     # never remove an older namespace, the legacy upper/work, or a marker.
     trap 'if [ -n "$stage" ]; then rm -rf -- "$stage"; fi' EXIT
     mkdir "$stage/upper" "$stage/work" || exit 1
+    # OverlayFS reports the upper root's metadata, not the ROM directory's.
+    # The actual shipped rootfs has root:root, seven 0755 roots and /root
+    # 0750. The final FIT audit verifies these exact lower modes and owners.
     for d in $CKB01_PERSIST_DIRS; do
-        mkdir "$stage/upper/$d" "$stage/work/$d" || exit 1
-        # Overlay upper directories must retain the public modes of /rom.
-        # Keep /root private while allowing non-root system services to traverse
-        # the other merged system directories.
-        case "$d" in
-            root) chmod 750 "$stage/upper/$d" || exit 1;;
-            *) chmod 755 "$stage/upper/$d" || exit 1;;
-        esac
+        case "$d" in root) mode_bits=0750;; *) mode_bits=0755;; esac
+        mkdir -m "$mode_bits" "$stage/upper/$d" || exit 1
+        if [ "$(id -u)" = 0 ]; then chown 0:0 "$stage/upper/$d" || exit 1; fi
+        mkdir "$stage/work/$d" || exit 1
     done
     if [ "$mode" != fresh ]; then
         # Explicit opt-in import; validate UCI syntax, not a complete compatibility
@@ -64,7 +63,10 @@ ckb01_create_namespace() (
         ckb01_dir_safe "$source" || exit 1
         ckb01_dir_safe "$source/etc" || exit 1
         ckb01_dir_safe "$source/etc/config" || exit 1
-        mkdir "$stage/upper/etc/config" || exit 1
+        # This optional imported directory also overlays a 0755 ROM root.
+        # The individual imported UCI files remain private (0600).
+        mkdir -m 0755 "$stage/upper/etc/config" || exit 1
+        if [ "$(id -u)" = 0 ]; then chown 0:0 "$stage/upper/etc/config" || exit 1; fi
         for name in system luci; do
             src="$source/etc/config/$name"
             if [ ! -e "$src" ] && [ ! -L "$src" ]; then continue; fi

@@ -109,12 +109,26 @@ prior=$(fingerprint "$root/upper" "$root/work" "$root/.reset" "$root/.ckb01-rele
 check_legacy() {
     [[ $(fingerprint "$root/upper" "$root/work" "$root/.reset" "$root/.ckb01-release") == "$prior" ]] || fail "Legacy data changed"
 }
+check_new_modes() {
+    local n=$1 d want uidgid
+    uidgid="$(id -u):$(id -g)"
+    for d in etc root opt bin lib sbin usr www; do
+        want=755; [[ $d != root ]] || want=750
+        [[ $(stat -c '%a %u:%g' "$n/upper/$d") == "$want $uidgid" ]] || fail "Incorrect upper directory metadata: $d"
+        [[ $(stat -c %a "$n/work/$d") == 700 ]] || fail "Work directory no longer private: $d"
+    done
+    for d in "$n" "$n/upper" "$n/work" "$n/.." "$n/../.."; do
+        [[ $(stat -c %a "$d") == 700 ]] || fail "Namespace parent no longer private: $d"
+    done
+    [[ $(stat -c %a "$n/activation.sha256") == 600 ]] || fail "Activation marker no longer private"
+}
 parent="$root/wonta-persistent/v1"
 fresh=persistent-candidate-1-1
 legacy=persistent-candidate-1-2
 current=persistent-candidate-1-3
 call ckb01_create_namespace "$root" "$fresh" "$sha" fresh "$tmp/not-needed"
 call ckb01_namespace_valid "$root" "$fresh" "$sha"
+check_new_modes "$parent/$fresh"
 expect_fail ckb01_namespace_valid "$root" "$fresh" "$other_sha"
 [[ ! -e "$parent/$fresh/upper/etc/config" ]] || fail "Fresh import not empty"
 check_legacy
@@ -125,7 +139,10 @@ write_config "$current_src"
 call ckb01_create_namespace "$root" "$current" "$other_sha" current "$current_src"
 call ckb01_namespace_valid "$root" "$current" "$other_sha"
 for build in "$legacy" "$current"; do
+    check_new_modes "$parent/$build"
     n="$parent/$build/upper"
+    [[ $(stat -c %a "$n/etc/config") == 755 ]] || fail "Imported config directory metadata"
+    [[ $(stat -c %a "$n/etc/config/system") == 600 && $(stat -c %a "$n/etc/config/luci") == 600 ]] || fail "Imported config file no longer private"
     test -f "$n/etc/config/system" && test -f "$n/etc/config/luci" || fail "Whitelisted import missing"
     for name in wireless network firewall dhcp; do [[ ! -e "$n/etc/config/$name" ]] || fail "Forbidden config imported: $name"; done
     [[ ! -e "$n/etc/shadow" && ! -e "$n/etc/dropbear/dropbear_rsa_host_key" && ! -e "$n/usr/sbin/old-tool" ]] || fail "Secret or old executable imported"
@@ -162,6 +179,20 @@ unset CKB01_TEST_UCI_FAIL
 [[ $(fingerprint "$parent") == "$before" ]] || fail "Import failure published/altered a namespace"
 [[ -z $(find "$parent" -mindepth 1 -maxdepth 1 -name '.staged-*' -print -quit) ]] || fail "Unexpected abandoned staging directory"
 check_legacy
+# The new explicit-mode mkdir must fail closed as well. Interpose only this
+# one synthetic directory operation, leaving the real production helper intact.
+cat > "$tmp/mock/mkdir" <<'MOCK'
+#!/bin/sh
+for arg; do
+    case "$arg" in */.staged-*/upper/lib) exit 93;; esac
+done
+exec /bin/mkdir "$@"
+MOCK
+chmod 700 "$tmp/mock/mkdir"
+expect_fail ckb01_create_namespace "$root" 'persistent-candidate-9-11' "$sha" fresh "$tmp/not-needed"
+rm "$tmp/mock/mkdir"
+[[ $(fingerprint "$parent") == "$before" ]] || fail "Failed upper creation published/altered a namespace"
+[[ -z $(find "$parent" -mindepth 1 -maxdepth 1 -name '.staged-*' -print -quit) ]] || fail "Failed upper creation left stage"
 # Invalid activation and ancestor symlinks; never point at real data.
 mkdir -p "$tmp/evilroot" "$tmp/outside"
 printf 'outside\n' > "$tmp/outside/sentinel"
@@ -196,5 +227,5 @@ if [[ $mode != --directory-only ]]; then
     mounted=0
     e2fsck -fn "$image"
 fi
-echo "PASS: namespace validation/activation, isolated versions, narrow import, rollback on synthetic failures, legacy untouched"
+echo "PASS: namespace validation/activation, upper permission/ownership, private work/marker, isolated versions, narrow import, rollback on synthetic failures, legacy untouched"
 echo "NOT tested here: real router mount/boot fallback, actual UCI parser, real installation/power-loss durability."

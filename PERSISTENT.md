@@ -6,8 +6,8 @@
 
 ## 同一张安装 U 盘
 
-1. 从同一个 GitHub Release 下载 `CKB01-persistent-candidate.itb`、`SHA256SUMS`、`version.json`。在 PC 上对照同次发行的官方 SHA256SUMS，核 ITB 和 version.json 的完整 SHA。
-2. 新建一张专用 FAT32 安装盘，至少建议 256 MiB 可用。将这三个文件放在**根目录**；优先将 ITB 文件名改为 `CKB01-install.ram`（文件内容、SHA 和 ITB 格式不变，清单仍用原发布 ITB 名称）。该根目录只允许一份 ITB 候选。本版本安装器也支持唯一根级 `*.itb` / `*.ITB`；根中有多份即拒绝。为防止已有固件自行扫描根 ITB，建议安全改名，严格先停 U-Boot 再插安装盘。
+1. 从新版 GitHub Release 下载唯一固件 `CKB01-persistent-candidate.itb`。建议在 PC 上对照同次发行公布的 SHA256 核验 ITB；无需下载或复制校验清单、版本信息文件到安装盘。
+2. 新建一张专用 FAT32 安装盘，至少建议 256 MiB 可用。只将这一个 ITB 放在**根目录**；优先将文件名改为 `CKB01-install.ram`（文件内容、SHA 和 ITB 格式不变）。该根目录只允许一份 ITB 候选。本版本安装器也支持唯一根级 `*.itb` / `*.ITB`；根中有多份即拒绝。为防止已有固件自行扫描根 ITB，建议安全改名，严格先停 U-Boot 再插安装盘。
 3. 使用已知 UART/U-Boot 路径，按实际 USB 设备编号加载安装盘根候选，核加载字节数，然后 `bootm`。不改 U-Boot 环境，不运行 saveenv。候选启动时不自动写入启动卷。
 4. 首次确认运行新发行版、准备备份和恢复之后，在本机串口或 LAN2 隔离管理环境执行**唯一明确安装动作**：
 
@@ -15,7 +15,7 @@
    ckb01-persist install
    ```
 
-   可选更强校验：`ckb01-persist install <已独立核对的发行SHA256>`。无参流程依赖用户在 PC 上已经核准从同一 GitHub 发行复制的原始清单与文件，不是数字签名，不声称同盘清单独立证明来源。安装器再核查实际唯一根文件的完整 SHA、FIT 结构，以及 FIT 根属性绑定的 build ID/commit/CKB01 与运行中只读根版本、version.json 和发布清单一致。
+   默认无参命令即可安装，不读取 `SHA256SUMS` 或 `version.json`。安装器核查唯一根文件、FIT 结构和内置 build ID/commit/CKB01 与正在运行的只读根版本一致，自行计算整份 ITB 的 SHA，供后续备份、写入、读回与激活一致性使用。该自算 SHA 不是对发行来源的独立认证；PC 可以对照发布 SHA 核验下载的文件。可选 `ckb01-persist install <已独立核对的发行SHA256>` 仅增加明确散列比对，不是必需步骤。
 
 5. 仅成功显示 `INSTALLED_NO_REBOOT` 后断电、拔安装盘、通电。程序已提前为本次候选建立隔离 namespace 和 SHA marker，新版首次内部冷启动即可在条件匹配后进入持久模式，不需要第二次 activate 命令。运行 `ckb01-persist status`，必须显示 PERSISTENT_ACTIVE 以及本次 build ID，核 /mnt/ckb01-persist ext4 RW 和实际八目录 overlay。重新设置管理密码及现场无线网络，再验证 DHCP/LAN、5G回程+AP、实际双向测速、保存及冷启动、24小时。
 
@@ -41,4 +41,4 @@
 
 短预检使用固定公开同锁 RAM 和持久候选，提取真实根文件系统，运行实际 ARM 命令、生产 FIT stamp、真实 kernel/DTB 字节前后比对、根扫描、SHA/版本绑定、真实普通96MiB新建/只读检查、生产事务失败注入、合成 FAT/ext4 文件与之前的完整 DHCP 8组/namespace、OEM闭包测试。实际最终编译后的 FIT 仍需重复门禁。静态最终FIT通过但正常候选未上传时，独立诊断四件套标 NOT_FOR_INSTALL，不能当发行版使用。
 
-来源：公共固定 OpenWrt、公开通用 BDF、公开 askbox v1.0.0 旧 OEM 13文件闭包，未读取或上传设备私有ART、备份、密码、IMEI、密钥。通用BDF再分发许可未独立核实，记录事实，不假称已验证授权。原 RAM 发布及既有 `persistent-candidate-52917950606-1` 字节不变。
+来源：公共固定 OpenWrt、公开通用 BDF、公开 askbox v1.0.0 旧 OEM 13文件闭包，未读取或上传设备私有ART、备份、密码、IMEI、密钥。通用BDF再分发许可未独立核实，记录事实，不假称已验证授权。原 RAM 发布和既有持久候选字节不变。已发布的 `persistent-candidate-52943601351-1` 仍是三文件安装器；本页单文件流程针对下一份含上述修改并通过验证的新候选。

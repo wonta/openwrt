@@ -1,6 +1,6 @@
 #!/bin/sh
 # Explicit, unified CKB01 installer. Never called on ordinary boot.
-# Requires the SAME running release and the external checked distribution.
+# Requires the SAME running release from a single PC-verified ITB.
 . /lib/functions/ckb01-install-transaction.sh
 . /lib/functions/ckb01-install-fit.sh
 IUSB=/tmp/ckb01-install-usb
@@ -87,38 +87,26 @@ install_usb() {
     mount -t vfat -o ro,nosuid,nodev,noexec "$dev" "$IUSB" || return 1
     IUSBMOUNT=1
 }
-install_manifest_hash() {
-    local f="$1" key="$2" x
-    x="$(awk -v name="$key" '$2==name {if (++n==1) print $1} END{if(n!=1)exit 1}' "$f")" || return 1
-    ckb01_sha_valid "$x" || return 1
-    printf '%s\n' "$x"
-}
 install_verify_bundle() {
-    # Only one root-level FIT, plus the release's SHA256SUMS and version.json.
-    # The .ram basename is the safe rename of the identical published ITB.
-    local dir="$1" explicit="${2:-}" f count=0 sum vs vcommit expected_commit
+    # Only one root-level FIT. The .ram basename is the safe rename of
+    # the identical published ITB. No sidecar file is needed or read.
+    local dir="$1" explicit="${2:-}" f count=0 sum expected_commit
     for f in "$dir"/*.itb "$dir"/*.ITB "$dir"/CKB01-install.ram; do
         [ -e "$f" ] || [ -L "$f" ] || continue
         [ -f "$f" ] && [ ! -L "$f" ] || return 1
         count=$((count+1)); IINPUT="$f"
     done
     [ "$count" = 1 ] || return 1
-    [ -f "$dir/SHA256SUMS" ] && [ ! -L "$dir/SHA256SUMS" ] &&
-    [ -f "$dir/version.json" ] && [ ! -L "$dir/version.json" ] || return 1
-    [ "$(wc -c < "$dir/SHA256SUMS")" -le 16384 ] && [ "$(wc -c < "$dir/version.json")" -le 16384 ] || return 1
-    sum="$(install_manifest_hash "$dir/SHA256SUMS" 'CKB01-persistent-candidate.itb')" || return 1
-    vs="$(install_manifest_hash "$dir/SHA256SUMS" 'version.json')" || return 1
-    [ "$(install_hash "$dir/version.json")" = "$vs" ] || return 1
-    if [ -n "$explicit" ]; then ckb01_sha_valid "$explicit" && [ "$sum" = "$explicit" ] || return 1; fi
-    [ "$(install_hash "$IINPUT")" = "$sum" ] || return 1
-    [ "$(dd if="$IINPUT" bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' \t\r\n\v\f')" = d00dfeed ] || return 1
-    ISIZE="$(wc -c < "$IINPUT")"
+    ISIZE="$(wc -c < "$IINPUT")" || return 1
     case "$ISIZE" in ''|*[!0-9]*) return 1;; esac
     [ "$ISIZE" -gt 0 ] && [ "$ISIZE" -lt 35000000 ] || return 1
-    [ "$(jsonfilter -i "$dir/version.json" -e '@.version')" = "$BUILD" ] || return 1
-    vcommit="$(jsonfilter -i "$dir/version.json" -e '@.repository_commit')" || return 1
+    # The full file digest identifies this transaction's exact bytes.
+    # Without an independently supplied SHA it does not prove release origin.
+    sum="$(install_hash "$IINPUT")" || return 1
+    ckb01_sha_valid "$sum" || return 1
+    if [ -n "$explicit" ]; then ckb01_sha_valid "$explicit" && [ "$sum" = "$explicit" ] || return 1; fi
+    [ "$(dd if="$IINPUT" bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' \t\r\n\v\f')" = d00dfeed ] || return 1
     expected_commit="$(sed -n 's/^Repository commit: //p' /rom/etc/ckb01-release)"
-    [ "$vcommit" = "$expected_commit" ] && [ "$(jsonfilter -i "$dir/version.json" -e '@.compiler_step_outcome')" = success ] || return 1
     ckb01_fit_release "$IINPUT" "$BUILD $expected_commit oppo,ckb01" || return 1
     ICANDIDATE="$sum"
 }
@@ -132,7 +120,7 @@ install_verify_input() {
     ! at_mount "$P" || install_fail "already active; boot selected new release from RAM" || return 1
     claim || return 1
     trap install_cleanup EXIT
-    install_usb && install_verify_bundle "$IUSB" "${1:-}" || install_fail "USB root candidate, release manifest or SHA rejected"
+    install_usb && install_verify_bundle "$IUSB" "${1:-}" || install_fail "USB root candidate, FIT release identity or SHA rejected"
 }
 # The factory LUN may not be the 35 MiB size of an INSTALLED candidate.
 # Require actual master and /run bytes to match, FAT and FIT readable.
