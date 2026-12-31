@@ -538,22 +538,23 @@ install_checkpoint() {
     sync
 }
 install_prepare_volume() {
-    # Existing volume is never formatted, removed or repaired.
     if [ "$IKIND" = existing ]; then
-        target_clear && find_overlay && e2fsck -fn "$D1" >/dev/null 2>&1
+        target_clear && find_overlay && e2fsck -fn "$D1" >/dev/null 2>&1 || return 1
+        [ "$(wc -c < "$D1")" = "$IVOLBYTES" ] || return 1
+        [ "$IVOLBYTES" = 167772160 ] && return 0
+        install_expand_existing_volume
         return $?
     fi
     local img="$IBACK/overlay-new.img" sum cmd
     [ ! -e "$img" ] && [ ! -L "$img" ] || return 1
     # Format only a NEW ordinary external-USB file, not any block device.
     (set -C; : > "$img") || return 1
-    dd if=/dev/zero of="$img" bs=1M count=96 2>/dev/null || return 1
-    [ -f "$img" ] && [ ! -L "$img" ] && [ "$(wc -c < "$img")" = 100663296 ] || return 1
+    dd if=/dev/zero of="$img" bs=1M count=160 2>/dev/null || return 1
+    [ -f "$img" ] && [ ! -L "$img" ] && [ "$(wc -c < "$img")" = 167772160 ] || return 1
     mkfs.ext4 -q -F -L ckb01-overlay -m 0 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 "$img" || return 1
     e2fsck -fn "$img" >/dev/null 2>&1 || return 1
     sum="$(install_hash "$img")"; ckb01_sha_valid "$sum" || return 1
-    # No-clobber publication by a same-filesystem hard link. If interrupted,
-    # leave the unique stage alone. Never delete/format an existing canonical image.
+    # Publish a new 160 MiB file only when no volume exists.
     cmd='set -e
 [ ! -e /data/ckb01-overlay.img ] && [ ! -L /data/ckb01-overlay.img ] || exit 11
 lun=/sys/kernel/config/usb_gadget/g1/functions/mass_storage.0/lun.1
@@ -562,24 +563,22 @@ if [ -e "$lun" ] || [ -L "$lun" ]; then
     current=$(cat "$lun/file") || exit 11
     [ -z "$current" ] || exit 11
 fi
-mkdir "'"$IREMOTE"'" && printf "%s\n" "'"$ITOKEN"'" >"'"$IREMOTE"'/transaction.token" || exit 11'
+mkdir "'"$IREMOTE"'" && printf "%s\\n" "'"$ITOKEN"'" >"'"$IREMOTE"'/transaction.token" || exit 11'
     install_owned_remote "$cmd" >/dev/null || { IAMBIGUOUS=1; return 1; }
     install_rpc -p "$HOST" "$img" "$IREMOTE/overlay.new" >/dev/null 2>&1 || { IAMBIGUOUS=1; return 1; }
     cmd='set -e
 part="'"$IREMOTE"'/overlay.new"
 img=/data/ckb01-overlay.img
-[ -f "$part" ] && [ ! -L "$part" ] && [ "$(wc -c < "$part")" -eq 100663296 ] || exit 11
-[ "$(sha256sum "$part" | awk "{print \$1}")" = "'"$sum"'" ] || exit 11
+[ -f "$part" ] && [ ! -L "$part" ] && [ "$(wc -c < "$part")" -eq 167772160 ] || exit 11
+[ "$(sha256sum "$part" | cut -c1-64)" = "'"$sum"'" ] || exit 11
 [ ! -e "$img" ] && [ ! -L "$img" ] || exit 11
 ln "$part" "$img" || exit 11
-[ -f "$img" ] && [ ! -L "$img" ] && [ "$(sha256sum "$img" | awk "{print \$1}")" = "'"$sum"'" ] || exit 11
+[ -f "$img" ] && [ ! -L "$img" ] && [ "$(sha256sum "$img" | cut -c1-64)" = "'"$sum"'" ] || exit 11
 sync || exit 11'
     install_owned_remote "$cmd" >/dev/null || { IAMBIGUOUS=1; return 1; }
-    # The staging link remains a second name for the SAME file, not a copy;
-    # remove only the known successful stage link after verifying publication.
     install_owned_remote 'rm "'"$IREMOTE"'/overlay.new" && sync' >/dev/null || { IAMBIGUOUS=1; return 1; }
     install_attach_existing || return 1
-    [ "$(install_hash "$D1")" = "$sum" ] || return 1
+    [ "$OVLSECTORS" = 327680 ] && [ "$(install_hash "$D1")" = "$sum" ] || return 1
 }
 install_prepare_namespace() {
     local n="$P/wonta-persistent/v1/$BUILD" rc=0
