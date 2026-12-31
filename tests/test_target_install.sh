@@ -8,7 +8,7 @@ BUILD="$1"; commit="$2"; sha="$3"
 d=/tmp/bundle
 expect="$BUILD $commit oppo,ckb01"
 f="$d/CKB01-persistent-candidate.itb"
-for cmd in awk basename cat chmod cp cut dd df grep head id ln mkdir mktemp mv readlink rm rmdir sed sha256sum sleep sync timeout tr wc e2fsck mkfs.ext4 ip mknod mount umount modprobe uci stat od printf; do
+for cmd in awk basename cat chmod cp cut dd df grep head id ln mkdir mktemp mv readlink rm rmdir sed sha256sum sleep sync timeout tr wc e2fsck mkfs.ext4 resize2fs ip mknod mount umount modprobe uci stat od printf; do
     command -v "$cmd" >/dev/null || { echo "missing $cmd"; exit 1; }
 done
 ckb01_fit_boot_layout "$f"
@@ -60,17 +60,28 @@ mv /tmp/original-fit "$d/CKB01-install.ram"
 install_verify_bundle "$d" "$sha"
 [ "$ICANDIDATE" = "$sha" ] || exit 1
 # Fresh regular file only; actual mke2fs/e2fsck and label checks.
-f=/tmp/install-new-96MiB.img
+f=/tmp/install-new-160MiB.img
 [ ! -e "$f" ] && [ ! -L "$f" ]
 (set -C; : > "$f")
-dd if=/dev/zero of="$f" bs=1M count=96 2>/dev/null
-[ "$(wc -c < "$f")" = 100663296 ]
+dd if=/dev/zero of="$f" bs=1M count=160 2>/dev/null
+[ "$(wc -c < "$f")" = 167772160 ]
 mkfs.ext4 -q -F -L ckb01-overlay -m 0 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 "$f"
 before="$(install_hash "$f")"
 e2fsck -fn "$f"
 [ "$(install_hash "$f")" = "$before" ]
 [ "$(dd if="$f" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \t\r\n\v\f')" = 53ef ]
 [ "$(dd if="$f" bs=1 skip=1144 count=16 2>/dev/null | tr -d '\000')" = ckb01-overlay ]
+# Exercise the same 96-to-160 MiB ext4 growth on an isolated regular file.
+grow=/tmp/install-grow-96-to-160MiB.img
+[ ! -e "$grow" ] && [ ! -L "$grow" ]
+(set -C; : > "$grow")
+dd if=/dev/zero of="$grow" bs=1M count=96 2>/dev/null
+mkfs.ext4 -q -F -L ckb01-overlay -m 0 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 "$grow"
+truncate -s 167772160 "$grow"
+resize2fs "$grow" >/dev/null 2>&1
+[ "$(wc -c < "$grow")" = 167772160 ]
+e2fsck -fn "$grow" >/dev/null
+[ "$(dd if="$grow" bs=1 skip=1144 count=16 2>/dev/null | tr -d '\000')" = ckb01-overlay ]
 # Target-side no-overwrite link behavior on ordinary files, not modem proof.
 ln "$f" /tmp/install-link
 if ln /tmp/malformed-fit /tmp/install-link 2>/dev/null; then exit 1; fi
@@ -78,4 +89,4 @@ if ln /tmp/malformed-fit /tmp/install-link 2>/dev/null; then exit 1; fi
 if ckb01-persist install malformed-sha; then exit 1; fi
 if ckb01-persist install; then exit 1; fi
 [ "$(ckb01-persist status)" = "RAM only" ]
-echo 'PASS exact target single ITB, no-argument install, optional SHA, FIT identity, malformed/link negative cases, regular ext4 and no-clobber fixture'
+echo 'PASS exact target single ITB, no-argument install, optional SHA, FIT identity, malformed/link negative cases, new 160MiB ext4, 96-to-160MiB resize and no-clobber fixtures'
