@@ -285,6 +285,7 @@ install_archive_oem_backups() {
     local dir
     dir="$IBACK/oem-data"
     mkdir "$dir" || return 1
+    : > "$dir/OEM-SHA256SUMS" || return 1
     if [ "$IOEMITB_BYTES" != 0 ]; then
         install_rpc -g "$HOST" "$dir/ipqimage.bin.first" "$IOEMITB_REMOTE" >/dev/null 2>&1 || return 1
         [ -f "$dir/ipqimage.bin.first" ] && [ ! -L "$dir/ipqimage.bin.first" ] &&
@@ -299,7 +300,6 @@ install_archive_oem_backups() {
         [ "$(install_hash "$dir/master.before")" = "$IOEMMASTER_SHA" ] || return 1
         printf '%s  master.before\n' "$IOEMMASTER_SHA" >> "$dir/OEM-SHA256SUMS" || return 1
     fi
-    [ -f "$dir/OEM-SHA256SUMS" ] || : > "$dir/OEM-SHA256SUMS"
     (cd "$dir" && sha256sum -c OEM-SHA256SUMS) || return 1
     sync || return 1
     IOEMARCHIVED=1
@@ -311,23 +311,27 @@ install_remove_oem_backups() {
 itb=/data/ckb01-itb-backups/ipqimage.bin.first
 '
     if [ "$IOEMITB_BYTES" != 0 ]; then
-        cmd="$cmd[ -f \"\$itb\" ] && [ ! -L \"\$itb\" ] && [ \"\$(wc -c < \"\$itb\")\" = \"$IOEMITB_BYTES\" ] && [ \"\$(sha256sum \"\$itb\" | awk \"{print \\\$1}\")\" = \"$IOEMITB_SHA\" ] || exit 11
-rm \"\$itb\"
-"
+        cmd="$cmd"'[ -f "$itb" ] && [ ! -L "$itb" ] &&
+[ "$(wc -c < "$itb")" = '"$IOEMITB_BYTES"' ] &&
+[ "$(sha256sum "$itb" | cut -c1-64)" = '"$IOEMITB_SHA"' ] || exit 11
+rm "$itb"
+'
     fi
     if [ "$IOEMMASTER_BYTES" != 0 ]; then
-        cmd="$cmd[ -f \"$IOEMMASTER_REMOTE\" ] && [ ! -L \"$IOEMMASTER_REMOTE\" ] && [ \"\$(wc -c < \"$IOEMMASTER_REMOTE\")\" = \"$IOEMMASTER_BYTES\" ] && [ \"\$(sha256sum \"$IOEMMASTER_REMOTE\" | awk \"{print \\\$1}\")\" = \"$IOEMMASTER_SHA\" ] || exit 11
-rm \"$IOEMMASTER_REMOTE\"
-"
+        cmd="$cmd"'[ -f "'"$IOEMMASTER_REMOTE"'" ] && [ ! -L "'"$IOEMMASTER_REMOTE"'" ] &&
+[ "$(wc -c < "'"$IOEMMASTER_REMOTE"'")" = '"$IOEMMASTER_BYTES"' ] &&
+[ "$(sha256sum "'"$IOEMMASTER_REMOTE"'" | cut -c1-64)" = '"$IOEMMASTER_SHA"' ] || exit 11
+rm "'"$IOEMMASTER_REMOTE"'"
+'
     fi
-    cmd="$cmd""sync
-[ ! -e \"\$itb\" ] && [ ! -L \"\$itb\" ] || exit 11
-"
+    cmd="$cmd"'sync
+[ ! -e "$itb" ] && [ ! -L "$itb" ] || exit 11
+'
     if [ "$IOEMMASTER_BYTES" != 0 ]; then
-        cmd="$cmd""[ ! -e \"$IOEMMASTER_REMOTE\" ] && [ ! -L \"$IOEMMASTER_REMOTE\" ] || exit 11
-"
+        cmd="$cmd"'[ ! -e "'"$IOEMMASTER_REMOTE"'" ] && [ ! -L "'"$IOEMMASTER_REMOTE"'" ] || exit 11
+'
     fi
-    cmd="$cmd""echo OEM_BACKUPS_REMOVED"
+    cmd="$cmd"'echo OEM_BACKUPS_REMOVED'
     [ "$(install_owned_remote "$cmd")" = OEM_BACKUPS_REMOVED ] || { IAMBIGUOUS=1; return 1; }
     IOEMREMOVED=1
 }
@@ -337,7 +341,7 @@ install_restore_oem_file() {
     cmd='set -e
 d="'"$remote_file"'"; t="'"$tmp"'"
 if [ -f "$d" ] && [ ! -L "$d" ] && [ "$(wc -c < "$d")" = "'"$bytes"'" ] &&
-   [ "$(sha256sum "$d" | awk "{print \\$1}")" = "'"$sum"'" ]; then echo PRESENT
+   [ "$(sha256sum "$d" | cut -c1-64)" = "'"$sum"'" ]; then echo PRESENT
 elif [ ! -e "$d" ] && [ ! -L "$d" ]; then echo ABSENT
 else exit 11
 fi'
@@ -348,10 +352,10 @@ fi'
     cmd='set -e
 d="'"$remote_file"'"; t="'"$tmp"'"
 [ -f "$t" ] && [ ! -L "$t" ] && [ "$(wc -c < "$t")" = "'"$bytes"'" ] &&
-[ "$(sha256sum "$t" | awk "{print \\$1}")" = "'"$sum"'" ] || exit 11
+[ "$(sha256sum "$t" | cut -c1-64)" = "'"$sum"'" ] || exit 11
 if [ -e "$d" ] || [ -L "$d" ]; then
     [ -f "$d" ] && [ ! -L "$d" ] && [ "$(wc -c < "$d")" = "'"$bytes"'" ] &&
-    [ "$(sha256sum "$d" | awk "{print \\$1}")" = "'"$sum"'" ] || exit 11
+    [ "$(sha256sum "$d" | cut -c1-64)" = "'"$sum"'" ] || exit 11
     rm "$t"
 else mv "$t" "$d"; fi
 sync'
