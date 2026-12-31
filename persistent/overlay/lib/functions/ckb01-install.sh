@@ -13,7 +13,12 @@ install_message() { printf '%s\n' "$*" >&2; }
 install_fail() { install_message "INSTALL STOPPED: $*"; return 1; }
 install_hash() { sha256sum "$1" | awk '{print $1}'; }
 install_cleanup() {
-    # Ambiguous RPC status is never cleared automatically.
+    # Before a verified boot-volume commit, restore OEM copies from the USB.
+    # If any remote state is ambiguous, keep the USB backups untouched.
+    if [ "$IOEMARCHIVED" = 1 ] && [ "$IREMOTELOCK" = 1 ] &&
+       [ "$IBOOTCOMMITTED" = 0 ] && [ "$IAMBIGUOUS" = 0 ]; then
+        install_restore_oem_backups || install_message "WARNING: OEM backups remain on USB; do not delete them"
+    fi
     if [ "$IREMOTELOCK" = 1 ] && [ "$IAMBIGUOUS" = 0 ]; then
         install_remote 'if [ -d /tmp/wonta-ckb01-install.lock ] && [ ! -L /tmp/wonta-ckb01-install.lock ] && [ -f /tmp/wonta-ckb01-install.lock/token ] && [ ! -L /tmp/wonta-ckb01-install.lock/token ] && [ "$(cat /tmp/wonta-ckb01-install.lock/token 2>/dev/null)" = "'"$ITOKEN"'" ]; then rm /tmp/wonta-ckb01-install.lock/token && rmdir /tmp/wonta-ckb01-install.lock; else exit 1; fi' >/dev/null || :
     fi
