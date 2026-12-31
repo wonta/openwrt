@@ -1,36 +1,44 @@
-# CKB01 独立持久化候选
+# CKB01 统一安装与持久化候选
 
-此目标不替换已经实机验证的 RAM 候选，也不是把 RAM ITB 改名。它仍使用相同锁定的 OpenWrt、CKB01 设备适配、ath11k 160MHz NSS 修复、公开通用 BDF 和四种语言。默认地区 JP、简中、无线未配置不自行开启。正式候选增加 iperf3 命令，默认不启动测速服务器。
+同一份新完整固件同时面向未安装设备、已有兼容持久卷的设备。无需进入或安装另一个固件版本作为中转。它使用已经验证的相同锁定 OpenWrt、CKB01 设备适配、ath11k 160MHz NSS 修复、公开通用 BDF 和四种语言。默认地区 JP、简中、无线默认关闭。LAN2 管理 192.168.2.1，LAN1 独立 WAN，含 iperf3，不默认启动测速服务器。
 
-## 兼容范围
+本目标是候选；所有实机安装、首次冷启动、网络与24小时验收仍须单独确认。原厂 U-Boot 仍必须先通过已知 UART 流程手动启动 U 盘上的同一完整 ITB，不能把“仅插盘”描述为已证自动启动。
 
-- 沿用已安装 askbox v1.0.0 的 SDX55 35MiB FAT 启动卷和既有 96MiB ext4 镜像 `/data/ckb01-overlay.img`。只识别同一 SCSI target 上符合容量、标识和标签的 LUN0/LUN1。
-- 旧SDX55 modem以原公开askbox已使用的 `wc -c` 核对既有镜像大小，IPQ仍独立验证容量、ext4魔数/label、同一SCSI target与启动卷SHA。
-- 原 `upper/`、`work/`、`.reset`、`.ckb01-release` 保留，不把旧内核模块和程序覆盖到新系统。新上层位于 `wonta-persistent/v1/<build-id>/upper/<dir>` 与 `work/<dir>`。
-- 旧 OEM 通用通信运行库只从固定 SHA256 的**公开** askbox v1.0.0 ITB 提取13项精确白名单。原设备私有备份、设备专属 ART、IMEI、密码不进入构建或仓库。再分发权没有独立确认，不宣称已获授权。
-- 新固件只在现有 marker 与当前候选 ID、实际 LUN0 ITB SHA256 一致时打开 ext4 写入；未激活或身份/清洁状态/容量不符时退回 RAM。挂载卷为 `/mnt/ckb01-persist`，不覆盖 hybrid RAM 的 `/overlay`。
-- 无自动建立、格式化、修复、擦除镜像，无自动更新启动卷。首次验证可能在 SDX55 上短时重绑易失 USB gadget，以便读取已有 LUN1，不写入镜像文件。
-- 清洁检查是只读的 `e2fsck -fn`；不正常断电后的脏卷可能导致 RAM 回退。这是待实机验证边界，不是已经验证或自动修复的功能。
-- 某个目录挂载失败时逆序撤回；若不能撤回，阻止继续正常启动并提示通过串口恢复，不能当作成功 RAM 回退。
+## 同一张安装 U 盘
 
-## 首启与LAN
+1. 从同一个 GitHub Release 下载 `CKB01-persistent-candidate.itb`、`SHA256SUMS`、`version.json`。在 PC 上对照同次发行的官方 SHA256SUMS，核 ITB 和 version.json 的完整 SHA。
+2. 新建一张专用 FAT32 安装盘，至少建议 256 MiB 可用。将这三个文件放在**根目录**；优先将 ITB 文件名改为 `CKB01-install.ram`（文件内容、SHA 和 ITB 格式不变，清单仍用原发布 ITB 名称）。该根目录只允许一份 ITB 候选。本版本安装器也支持唯一根级 `*.itb` / `*.ITB`；根中有多份即拒绝。为防止已有固件自行扫描根 ITB，建议安全改名，严格先停 U-Boot 再插安装盘。
+3. 使用已知 UART/U-Boot 路径，按实际 USB 设备编号加载安装盘根候选，核加载字节数，然后 `bootm`。不改 U-Boot 环境，不运行 saveenv。候选启动时不自动写入启动卷。
+4. 首次确认运行新发行版、准备备份和恢复之后，在本机串口或 LAN2 隔离管理环境执行**唯一明确安装动作**：
 
-CKB01 独立板级 LAN2 静态地址 192.168.2.1，DHCP 服务器保留；LAN1 恢复旧 askbox 的 WAN 角色，使用独立单口 br-wan DHCP，不与 LAN2 合桥。分支变更不修改其它型号的板级默认。需要在真实设备测试端口与 DHCP。没有猜测设备 MAC、改动 FDT fixup、关闭 DFS 或改主路由。HE80 设置并非 STA 的强制关联带宽；继续以 `iw` 的实际关联数据为准。
+   ```sh
+   ckb01-persist install
+   ```
 
-## 升级流程（须独立授权与验收）
+   可选更强校验：`ckb01-persist install <已独立核对的发行SHA256>`。无参流程依赖用户在 PC 上已经核准从同一 GitHub 发行复制的原始清单与文件，不是数字签名，不声称同盘清单独立证明来源。安装器再核查实际唯一根文件的完整 SHA、FIT 结构，以及 FIT 根属性绑定的 build ID/commit/CKB01 与运行中只读根版本、version.json 和发布清单一致。
 
-1. 新候选只有在编译和离线检查完成后才发布为待实机验证预发布。验证完整 SHA、备份当前可工作 ITB、启动卷与配置。不要把候选作为 USB 根目录中的 `*.itb` 放入仍运行旧 askbox 的设备。
-2. 正式候选首次启动未激活时仍为 RAM 模式。用 LAN2/UART 验证 DHCP、配置、网络、恢复办法。
-3. 只有用户明确同意安装，且实际验证当前 askbox 安装器、设备剩余容量和备份之后，才使用现有 askbox 的 ITB 升级机制。此仓不会自动安装。
-4. 在已确认运行新候选、且 LUN0 真实 ITB 与下载的候选 SHA 一致后，在设备本地明确运行 `ckb01-persist activate <下载候选的SHA256> --fresh`。它创建独立命名空间与 marker，不自动重启。可选 `--legacy` 或 `--current` **只导入 system 与 luci 两个 UCI 文件**，不导入网络、无线、DHCP、防火墙、旧程序、密码或 SSH 密钥；这些配置应现场重新核对并设置。
-5. 人工重启后用 `ckb01-persist status` 检查 PERSISTENT_ACTIVE，核对 ext4 挂载、先设置管理密码，再验证 LAN/无线/写入保存、断电重启至少一次、24小时稳定性。当前实现没有重新实现安装器；通用 sysupgrade 和启动卷写入命令仍禁用。保留可工作的旧固件与 UART/U盘应急恢复。
-6. 上述现场验证未完成以前，不把此候选称作可用正式固件，不覆盖旧数据。
+5. 仅成功显示 `INSTALLED_NO_REBOOT` 后断电、拔安装盘、通电。程序已提前为本次候选建立隔离 namespace 和 SHA marker，新版首次内部冷启动即可在条件匹配后进入持久模式，不需要第二次 activate 命令。运行 `ckb01-persist status`，必须显示 PERSISTENT_ACTIVE 以及本次 build ID，核 /mnt/ckb01-persist ext4 RW 和实际八目录 overlay。重新设置管理密码及现场无线网络，再验证 DHCP/LAN、5G回程+AP、实际双向测速、保存及冷启动、24小时。
 
-## 仍未证实的问题
+普通开机没有安装动作，即使插盘也不会在本候选中自动执行安装。已处于当前有效持久模式或同一 SHA+marker 的重复安装不会再写启动卷；不自动卸载活动层。
 
-有线 MAC 缺失或重复的真实来源、LAN1 实机收发、FDT fixup 警告具体节点、DFS 实际频率与 CAC 状态、HTT event 48 的含义、strings broken pipe 原始调用。现有无线改动在 RAM 候选上得到实测；暂不盲改射频固件、BDF 或内核其他路径。
+## 自动分流与安全条件
 
-## 离线快速预检和诊断保全
+安装程序不依据既存固件名或版本判断。确认实际 CKB01、唯一同 target SDX55、固定 gadget 配置、真实 master 与 /run LUN0 文件长度和完整 SHA 相等，sysfs LUN0 容量及原始字节一致、真实 FAT 内可读合法 FIT。原厂公开记录只有约29M，未有统一确切扇区或全量SHA；安装前读取真实大小（保守不超过35MiB）而非套用已安装的35MiB，允许正常原厂或其他有相同存储合同的固件。未知或异常布局、镜像和物理身份不明均停止，不保证任意第三方修改的分区。
 
-预检使用固定SHA的已公开同锁RAM候选提取真实根文件系统，并通过与生产构建相同的板级/网络配置变更，以runner ARM binfmt执行八组DHCP正反例、重复执行和命名空间实际UCI检查；验证真实BusyBox空白处理等行为。完整候选仍必须从实际最终FIT再次执行这些门禁，并检查stat/od、iperf3、e2fsck -fn及合成卷字节不变。
-如果静态最终FIT已通过、之后未成功上传正常候选，尽量将相同FIT保存为独立诊断Artifact（NOT_FOR_INSTALL、STATIC_FINAL_FIT_CHECKPOINT_DIAGNOSTIC_ONLY）；它不是Release候选，不能刷写。正常候选上传成功时不另传此诊断，Release和SHA门限不变。runner被取消或失联时不保证有诊断产物。
+- 目标卷路径完全不存在、同 gadget LUN1 未占用：在专用 USB 的新普通文件生成96MiB ext4，实际核 magic/label/健康及全SHA，再经固定公共 OEM runtime 传入设备独立暂存位置，使用不覆盖的发布机制建立正好该文件。已有零字节、错误类型、链接、未知 target 一律拒绝。绝不在任意块设备上 mkfs。
+- 已有有效的96MiB、匹配同 SCSI、label ckb01-overlay 且健康清洁的卷：只读检查与备份原始卷，不格式化、不覆盖旧 upper/work/.reset/.ckb01-release。只用新版本独立目录 `wonta-persistent/v1/<build-id>/upper/<dir>` 与 work。新 namespace 不导入旧程序/内核、密码、密钥或不明网络设置。
+- 新候选激活标记指向候选实际发行 SHA；在旧启动卷仍不同的期间不能使当前 marker 生效。新卷或 namespace 建立失败，禁止继续提交。空间按实际容量动态核查：缺卷至少96MiB加新ITB/master备份预算，已有卷保留；外部盘必须容纳原ITB、完整原 master/LUN0、新卷fixture或原有96MiB卷及余量。
+
+先将当前 ITB、完整 master/LUN0（已核二者字节一致）、有则完整清洁未挂载 ext4 卷保存至外部盘中新建且唯一的 backup-unified 目录，逐文件读回SHA并 sync，才允许持久化写入。设备的已存在原厂备份/旧备份从不覆盖。外盘备份可能包含私有信息，只在用户控制的盘上保存，不能公开上传。远端另保存本次唯一旧master备份，之后每次安装的空间以实际余量为准。
+
+## 失败处理
+
+事务明确区分前置拒绝、已验证的有限回滚、提交不明及最终双SHA/marker验证通过。只有当前旧 master 未改变时，按公开旧机制将已确认的 master 恢复到运行时 LUN0，完成双端SHA与本机读回才报告有限回滚。若 master 已改变、OEM 命令超时状态不明、读检/卸载/恢复失败，停止，保留已验证外部和远端备份，不盲目重发、重启、覆盖 master 或删卷。不能声称所有失败都自动回到旧版；此时需要从同一安装环境只读核现场与备份，另行明确恢复操作。
+
+没有写入前失败仍可从内部原启动卷启动，保留数据。写入后若不可启动，须借已有 UART/U盘临时启动同一安装环境，依据校验备份进行现场恢复；本候选尚未完成硬件级回滚演练。不执行通用 sysupgrade、原厂恢复删除 overlay 指令、任何未知文件恢复或格式化旧卷。新卷/未完全提交后的独立 marker 可能留存，未知/冲突状态停止，不自动重新格式化或删除。
+
+## 离线测试与发行
+
+短预检使用固定公开同锁 RAM 和持久候选，提取真实根文件系统，运行实际 ARM 命令、生产 FIT stamp、真实 kernel/DTB 字节前后比对、根扫描、SHA/版本绑定、真实普通96MiB新建/只读检查、生产事务失败注入、合成 FAT/ext4 文件与之前的完整 DHCP 8组/namespace、OEM闭包测试。实际最终编译后的 FIT 仍需重复门禁。静态最终FIT通过但正常候选未上传时，独立诊断四件套标 NOT_FOR_INSTALL，不能当发行版使用。
+
+来源：公共固定 OpenWrt、公开通用 BDF、公开 askbox v1.0.0 旧 OEM 13文件闭包，未读取或上传设备私有ART、备份、密码、IMEI、密钥。通用BDF再分发许可未独立核实，记录事实，不假称已验证授权。原 RAM 发布及既有 `persistent-candidate-52917950606-1` 字节不变。

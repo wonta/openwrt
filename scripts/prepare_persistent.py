@@ -35,13 +35,16 @@ release = OVERLAY / "etc/ckb01-release"
 release_text = replace_once(release.read_text(), "CKB01 RAM-only Wi-Fi candidate: NOT FOR FLASHING",
                             "CKB01 persistent Wi-Fi candidate: NOT HARDWARE VALIDATED")
 release_text = replace_once(release_text, "Version: ram-candidate-", "Version: persistent-candidate-")
-put(release, release_text + "No automatic installation; new namespace requires explicit activation.\n")
+put(release, release_text + "No automatic installation; explicit install creates the compatible namespace before committing the verified boot image.\n")
 for command in ("sysupgrade", "firstboot", "jffs2reset", "factoryreset", "mtd", "fw_setenv"):
     put(OVERLAY / "sbin" / command, '#!/bin/sh\nprintf "%s\\n" "Disabled in CKB01 persistent candidate" >&2\nexit 1\n', True)
 # Preserve generic mount_root/fstab suppression; only the narrow CKB01 hook
 # may mount the pre-existing SDX55 ext4 volume.
 files = {
     "lib/functions/ckb01-persist.sh": False,
+    "lib/functions/ckb01-install.sh": False,
+    "lib/functions/ckb01-install-fit.sh": False,
+    "lib/functions/ckb01-install-transaction.sh": False,
     "lib/preinit/79_ckb01_persist": False,
     "usr/sbin/ckb01-persist": True,
 }

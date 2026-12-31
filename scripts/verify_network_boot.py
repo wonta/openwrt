@@ -22,7 +22,7 @@ def run(f, script):
         cmd=["bwrap","--unshare-user","--unshare-net","--bind",str(f),"/","--dev","/dev","--chdir","/","/bin/sh","-c",script]
     p=subprocess.run(cmd,text=True,capture_output=True,timeout=90)
     if p.stderr: print("diagnostic:",p.stderr.rstrip())
-    require("segmentation fault" not in p.stderr.lower() and "uncaught target signal" not in p.stderr.lower(), "Target execution reported a crash")
+    require("segmentation fault" not in (p.stdout+p.stderr).lower() and "uncaught target signal" not in (p.stdout+p.stderr).lower(), "Target execution reported a crash")
     require(p.returncode==0,f"{script!r}: exit {p.returncode}; {p.stdout} {p.stderr}")
     return p.stdout.strip()
 # OpenWrt boot.uci_apply_defaults() sources each default in a subshell

@@ -132,7 +132,11 @@ img=/data/ckb01-overlay.img
 [ -f "$img" ] && [ ! -L "$img" ] && [ "$(wc -c < "$img")" = 100663296 ] || exit 10
 case "$(readlink "$c/f1")" in */mass_storage.0) ;; *) exit 11;; esac
 [ -n "$(cat "$g/UDC")" ] && [ "$(cat "$f/lun.0/file")" = /run/ipqimage.bin ] || exit 11
-current=$(cat "$f/lun.1/file" 2>/dev/null)
+current=
+if [ -e "$f/lun.1" ] || [ -L "$f/lun.1" ]; then
+    [ -d "$f/lun.1" ] && [ -r "$f/lun.1/file" ] || exit 11
+    current=$(cat "$f/lun.1/file") || exit 11
+fi
 [ "$current" = "$img" ] && exit 0
 [ -z "$current" ] && exit 20
 exit 11'
@@ -144,7 +148,11 @@ img=/data/ckb01-overlay.img
 case "$(readlink "$c/f1")" in */mass_storage.0) ;; *) exit 11;; esac
 udc=$(cat "$g/UDC")
 [ -n "$udc" ] && [ "$(cat "$f/lun.0/file")" = /run/ipqimage.bin ] || exit 11
-current=$(cat "$f/lun.1/file" 2>/dev/null)
+current=
+if [ -e "$f/lun.1" ] || [ -L "$f/lun.1" ]; then
+    [ -d "$f/lun.1" ] && [ -r "$f/lun.1/file" ] || exit 11
+    current=$(cat "$f/lun.1/file") || exit 11
+fi
 [ "$current" = "$img" ] && exit 0
 [ -z "$current" ] || exit 11
 restore_link() {
@@ -272,9 +280,10 @@ activate() {
 case "${1:-status}" in
     boot) [ "$#" = 1 ] && boot_persist;;
     activate) shift; activate "$@";;
+    install) shift; . /lib/functions/ckb01-install.sh; ckb01_unified_install "$@";;
     status)
         if at_mount "$P"; then
             cat "$MSG" 2>/dev/null || printf '%s\n' "Mounted; inspect activation status"
         else cat "$MSG" 2>/dev/null || printf '%s\n' "RAM only"; fi;;
-    *) printf '%s\n' 'Usage: ckb01-persist status | activate <installed ITB SHA256> [--fresh|--current|--legacy]' >&2; exit 64;;
+    *) printf '%s\n' 'Usage: ckb01-persist status | install [published SHA256] | activate <installed ITB SHA256> [--fresh|--current|--legacy]' >&2; exit 64;;
 esac

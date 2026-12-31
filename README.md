@@ -1,9 +1,18 @@
 # CKB01 OpenWrt
 
-SoftBank Air Terminal 5 (OPPO CKB01) independent RAM test firmware source and GitHub Actions build project.
+SoftBank Air Terminal 5 (OPPO CKB01) independent OpenWrt firmware and GitHub Actions build project.
 
-**Status: run 2 passed firmware compilation and offline FIT/RAM validation; hardware has not been tested. Do not flash.**
+## Current unified installation candidate
 
-The RAM candidate targets the 5 GHz ath11k 160 MHz spatial-stream problem. It includes English, Simplified Chinese, Traditional Chinese and Japanese in LuCI. Only public upstream source and generic public build inputs are used; no personal router configuration, credentials, per-device calibration or stock backup is included.
+The same complete candidate ITB is designed for both devices without an existing persistent volume and devices with a verified compatible CKB01 storage layout. It includes an explicit local installer; it does not automatically install a firmware simply because a USB drive is connected.
 
-Candidate builds are published as non-Latest prereleases only after all offline checks. The generic board-data source and hashes are pinned in `source-lock.json`; its redistribution permission has not been independently verified. No claim of a redistribution grant is made.
+- [Installation and persistence guide (中文)](PERSISTENT.md)
+- [Upgrade and recovery boundaries](UPGRADE.md)
+- [Manual build and fast preflight](https://github.com/wonta/openwrt/actions/workflows/ckb01-persistent.yml)
+- [Candidate releases](https://github.com/wonta/openwrt/releases)
+
+**Hardware installation, cold boot, recovery and 24-hour stability remain to be tested.** The earlier RAM-only and persistent-candidate releases remain unchanged. The previous RAM-only candidate is not an installation image.
+
+The candidate retains the 5 GHz ath11k 160 MHz spatial-stream fix and English, Simplified Chinese, Traditional Chinese and Japanese in LuCI. Only pinned public upstream sources and generic public build inputs are used; no personal router configuration, credentials, per-device calibration or stock backup is included.
+
+Candidates are published as non-Latest prereleases only after their required offline checks. Generic board-data source and hashes are pinned in `source-lock.json`; redistribution permission has not been independently verified. No claim of a redistribution grant is made.

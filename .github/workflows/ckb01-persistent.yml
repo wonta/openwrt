@@ -1,4 +1,4 @@
-name: CKB01 persistent candidate
+name: CKB01 unified installation candidate
 
 on:
   workflow_dispatch:
@@ -37,13 +37,19 @@ jobs:
           for p in pathlib.Path('scripts').glob('*.py'):
               compile(p.read_bytes(), str(p), 'exec')
           PY
-          sudo apt-get update && sudo apt-get install -y zstd libzstd1 e2fsprogs squashfs-tools qemu-user-static binfmt-support
+          sudo apt-get update && sudo apt-get install -y zstd libzstd1 e2fsprogs squashfs-tools qemu-user-static binfmt-support device-tree-compiler dosfstools mtools
           sudo update-binfmts --enable qemu-aarch64
           test -r /proc/sys/fs/binfmt_misc/qemu-aarch64
           grep -qx enabled /proc/sys/fs/binfmt_misc/qemu-aarch64
           python3 -m unittest discover -s tests -v
           bash -n tests/test_persistent_namespace.sh
           bash -n tests/test_persistent_boot_mock.sh
+          sh -n scripts/stamp_install_fit.sh
+          sh -n tests/test_install_transaction.sh
+          bash -n tests/test_install_images.sh
+          sh -n tests/test_target_install.sh
+          sh -n persistent/overlay/lib/functions/ckb01-install-fit.sh
+          sh -n persistent/overlay/lib/functions/ckb01-install-transaction.sh
           find persistent/overlay -type f -print0 | while IFS= read -r -d '' path; do
             if head -n 1 "$path" | grep -Eq '^#!.*(/|env[[:space:]]+)(sh|ash|bash)([[:space:]]|$)'; then sh -n "$path"; fi
           done
@@ -89,6 +95,20 @@ jobs:
           unsquashfs -no-progress -no-xattrs -excludes -d "$work/rootfs" "$work/rootfs.squashfs" dev
           python3 scripts/stage_persistent_network.py --board "$work/rootfs/etc/board.d/02_network" --network "$work/rootfs/etc/config/network" --original-board "$work/02_network.before"
           python3 scripts/verify_network_boot.py "$work/rootfs" --original-board "$work/02_network.before" --helper-file persistent/overlay/lib/functions/ckb01-persist.sh | tee preflight-diagnostics/target-network-fixture.log
+      - name: Verify unified transaction and actual ARM installer before compile
+        run: |
+          set -Eeuo pipefail
+          mkdir -p preflight-diagnostics
+          {
+            sh tests/test_install_transaction.sh persistent/overlay/lib/functions/ckb01-install-transaction.sh &&
+            bash tests/test_install_images.sh persistent/overlay/lib/functions/ckb01-install-transaction.sh
+          } 2>&1 | tee preflight-diagnostics/installer-transaction.log
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          curl -fsSL https://github.com/wonta/openwrt/releases/download/persistent-candidate-52917950606-1/CKB01-persistent-candidate.itb -o "$work/public-persistent.itb"
+          python3 scripts/extract_persistent_rootfs.py --itb "$work/public-persistent.itb" --out "$work/rootfs.squashfs"
+          unsquashfs -no-progress -no-xattrs -excludes -d "$work/rootfs" "$work/rootfs.squashfs" dev
+          python3 scripts/verify_install_runtime.py "$work/rootfs" --pinned-fit "$work/public-persistent.itb" 2>&1 | tee preflight-diagnostics/target-installer-fixture.log
       - name: Preserve preflight fixture log even on failure
         if: always()
         run: |
@@ -99,6 +119,11 @@ jobs:
           if [ ! -s preflight-diagnostics/target-network-fixture.log ]; then
             printf '%s\n' 'Public RAM target fixture did not start or finish; inspect preflight steps.' > preflight-diagnostics/target-network-fixture.log
           fi
+          for logfile in installer-transaction.log target-installer-fixture.log; do
+            if [ ! -s "preflight-diagnostics/$logfile" ]; then
+              printf '%s\n' 'Unified installer checks did not finish; inspect preflight.' > "preflight-diagnostics/$logfile"
+            fi
+          done
       - name: Upload fixture diagnostics (log only)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -109,6 +134,8 @@ jobs:
           path: |
             preflight-diagnostics/persistent-fixture.log
             preflight-diagnostics/target-network-fixture.log
+            preflight-diagnostics/installer-transaction.log
+            preflight-diagnostics/target-installer-fixture.log
       - name: Record board-data provenance
         run: |
           printf '%s\n' 'The generic CKB01 board-data source and SHA256 are recorded in source-lock.json. Public redistribution permission has not been independently verified; this is a provenance notice, not a claim of authorization.' >> "$GITHUB_STEP_SUMMARY"
@@ -418,8 +445,8 @@ jobs:
           test "$tag_rc" -eq 2 || { echo 'Tag already exists or tag lookup failed'; exit 1; }
           gh release create "$tag" "${expected[@]}" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "CKB01 persistent candidate — pending real-device installation validation" \
-            --notes "Persistent candidate: offline build, FIT and synthetic-storage fixture checks only. NOT A VERIFIED INSTALLER; do not use generic sysupgrade or automatic install. Existing CKB01 configuration compatibility, installation, rollback, cold boot and 24h hardware reliability remain unverified. The previous RAM candidate is unchanged. Generic board-data source is recorded in source-lock.json; redistribution permission has not been independently verified. No claim of a redistribution grant. Promote these exact bytes manually only after full physical validation."
+            --title "CKB01 unified candidate — pending real-device installation validation" \
+            --notes "Unified candidate: offline build, FIT, synthetic-storage and target installer fixtures only. Hardware installation is not yet validated; explicit local install only, no generic sysupgrade or automatic install. Existing CKB01 configuration compatibility, installation, rollback, cold boot and 24h hardware reliability remain unverified. The previous RAM candidate is unchanged. Generic board-data source is recorded in source-lock.json; redistribution permission has not been independently verified. No claim of a redistribution grant. Promote these exact bytes manually only after full physical validation."
           test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isPrerelease,isDraft --jq '.isPrerelease and (.isDraft | not)')" = true
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha')" = "$GITHUB_SHA"
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > /tmp/ckb01-published-release.json

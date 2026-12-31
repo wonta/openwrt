@@ -145,6 +145,8 @@ test "${#FINAL[@]}" -eq 1
 test "${#MANIFEST[@]}" -eq 1
 test "$(sha256sum "${FINAL[0]}" | awk '{print $1}')" != "$(sha256sum "$WORK/pass1-initramfs.itb" | awk '{print $1}')"
 
+# Bind the exact public version/board to the external FIT as well as rootfs.
+sh "$ROOT/scripts/stamp_install_fit.sh" "${FINAL[0]}" "persistent-candidate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA"
 # Build output gate: inspect the ACTUAL final FIT and embedded rootfs.
 python3 "$ROOT/scripts/verify_persistent.py" "${FINAL[0]}" "$SQ" "${MANIFEST[0]}" "$AUDIT"
 # Keep the exact static-verified final FIT separately BEFORE later test/pack/upload gates.
@@ -156,6 +158,8 @@ python3 "$ROOT/scripts/preserve_verified_fit.py" stage "${FINAL[0]}" "$AUDIT/per
 unsquashfs -no-progress -no-xattrs -excludes -d "$AUDIT/dhcp-rootfs" "$AUDIT/verified-rootfs.squashfs" dev
 python3 "$ROOT/scripts/verify_network_boot.py" "$AUDIT/dhcp-rootfs" --original-board "$AUDIT/02_network.before" --verify-runtime | tee "$AUDIT/dhcp-execution.txt"
 cat "$AUDIT/dhcp-execution.txt" >> "$AUDIT/persistent-audit.txt"
+python3 "$ROOT/scripts/verify_install_runtime.py" "$AUDIT/dhcp-rootfs" --actual-fit "${FINAL[0]}" 2>&1 | tee "$AUDIT/installer-execution.txt"
+cat "$AUDIT/installer-execution.txt" >> "$AUDIT/persistent-audit.txt"
 mkdir "$OUT"
 install -m644 "${FINAL[0]}" "$OUT/CKB01-persistent-candidate.itb"
 install -m644 "${MANIFEST[0]}" "$OUT/manifest.txt"

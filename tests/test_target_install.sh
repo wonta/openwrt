@@ -1,0 +1,62 @@
+#!/bin/sh
+# Real target commands on isolated ordinary files, NEVER devices/mounts/RPC.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+BUILD="$1"; commit="$2"; sha="$3"
+. /lib/functions/ckb01-persist.sh
+. /lib/functions/ckb01-install.sh
+d=/tmp/bundle
+expect="$BUILD $commit oppo,ckb01"
+f="$d/CKB01-persistent-candidate.itb"
+for cmd in awk basename cat chmod cp cut dd df grep head id ln mkdir mktemp mv readlink rm rmdir sed sha256sum sleep sync timeout tr wc e2fsck mkfs.ext4 ip mknod mount umount modprobe uci stat od printf jsonfilter; do
+    command -v "$cmd" >/dev/null || { echo "missing $cmd"; exit 1; }
+done
+ckb01_fit_boot_layout "$f"
+ckb01_fit_release "$f" "$expect"
+if ckb01_fit_release "$f" "$BUILD wrong oppo,ckb01"; then exit 1; fi
+printf '\320\015\376\355' > /tmp/malformed-fit
+if ckb01_fit_boot_layout /tmp/malformed-fit || ckb01_fit_release /tmp/malformed-fit "$expect"; then exit 1; fi
+for bad in /tmp/minimal-invalid.itb /tmp/late-duplicate.itb; do
+    if ckb01_fit_boot_layout "$bad" || ckb01_fit_release "$bad" "$expect"; then
+        echo "malformed FIT accepted: $bad"; exit 1
+    fi
+done
+install_verify_bundle "$d" "$sha"
+install_verify_bundle "$d" ""
+[ "$ICANDIDATE" = "$sha" ]
+mv "$f" "$d/CKB01-install.ram"
+install_verify_bundle "$d" "$sha"
+cp "$d/CKB01-install.ram" "$d/duplicate.itb"
+if install_verify_bundle "$d" "$sha"; then exit 1; fi
+rm "$d/duplicate.itb"
+if install_verify_bundle "$d" "$(printf '%064d' 0)"; then exit 1; fi
+cp "$d/SHA256SUMS" "$d/manifest.saved"
+cat "$d/manifest.saved" >> "$d/SHA256SUMS"
+if install_verify_bundle "$d" "$sha"; then exit 1; fi
+mv "$d/manifest.saved" "$d/SHA256SUMS"
+mv "$d/CKB01-install.ram" /tmp/original-fit
+ln -s /tmp/original-fit "$d/CKB01-install.ram"
+if install_verify_bundle "$d" "$sha"; then exit 1; fi
+rm "$d/CKB01-install.ram"
+mv /tmp/original-fit "$d/CKB01-install.ram"
+install_verify_bundle "$d" "$sha"
+# Fresh regular file only; actual mke2fs/e2fsck and label checks.
+f=/tmp/install-new-96MiB.img
+[ ! -e "$f" ] && [ ! -L "$f" ]
+(set -C; : > "$f")
+dd if=/dev/zero of="$f" bs=1M count=96 2>/dev/null
+[ "$(wc -c < "$f")" = 100663296 ]
+mkfs.ext4 -q -F -L ckb01-overlay -m 0 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 "$f"
+before="$(install_hash "$f")"
+e2fsck -fn "$f"
+[ "$(install_hash "$f")" = "$before" ]
+[ "$(dd if="$f" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \t\r\n\v\f')" = 53ef ]
+[ "$(dd if="$f" bs=1 skip=1144 count=16 2>/dev/null | tr -d '\000')" = ckb01-overlay ]
+# Target-side no-overwrite link behavior on ordinary files, not modem proof.
+ln "$f" /tmp/install-link
+if ln /tmp/malformed-fit /tmp/install-link 2>/dev/null; then exit 1; fi
+[ "$(install_hash /tmp/install-link)" = "$before" ]
+if ckb01-persist install malformed-sha; then exit 1; fi
+if ckb01-persist install; then exit 1; fi
+[ "$(ckb01-persist status)" = "RAM only" ]
+echo 'PASS exact target FIT identity, scan, checksum, manifest, malformed/link negative cases, regular ext4 and no-clobber fixture'

@@ -145,7 +145,7 @@ for name, item in runtime["files"].items():
     data = run("unsquashfs", "-cat", sq_path, prefix + "/" + name)
     require(len(data) == item["size"] and sha(data) == item["sha256"], "Wrong OEM payload: " + name)
 # Every new command/hook in the embedded rootfs must match the staged source.
-for name in ("lib/functions/ckb01-persist.sh", "lib/preinit/79_ckb01_persist", "usr/sbin/ckb01-persist"):
+for name in ("lib/functions/ckb01-persist.sh", "lib/functions/ckb01-install.sh", "lib/functions/ckb01-install-fit.sh", "lib/functions/ckb01-install-transaction.sh", "lib/preinit/79_ckb01_persist", "usr/sbin/ckb01-persist"):
     require(run("unsquashfs", "-cat", sq_path, name) ==
             (repo / "persistent/overlay" / name).read_bytes(), "Persistence code differs: " + name)
 require("usr/sbin/ckb01-hb" in files and "lib/preinit/06_ckb01_hb" in files, "Lost required heartbeat")
@@ -155,6 +155,9 @@ require(not re.search(r"^\s*mount_root\b|boot_hook_add", actual("lib/preinit/80_
 for name in ("sysupgrade", "firstboot", "jffs2reset", "factoryreset", "mtd", "fw_setenv"):
     require("Disabled in CKB01 persistent candidate" in actual("sbin/" + name), f"Flash wrapper missing: {name}")
 release_text = actual("etc/ckb01-release")
+require(fdt_get("/", "wonta,release") ==
+        f"persistent-candidate-{os.environ.get('GITHUB_RUN_ID','')}-{os.environ.get('GITHUB_RUN_ATTEMPT','')} {os.environ.get('GITHUB_SHA','')} oppo,ckb01",
+        "Actual external FIT release differs from embedded rootfs")
 require(f"Repository commit: {os.environ.get('GITHUB_SHA', '')}" in release_text and
         f"Version: persistent-candidate-{os.environ.get('GITHUB_RUN_ID', '')}-{os.environ.get('GITHUB_RUN_ATTEMPT','')}" in release_text,
         "Actual ITB version provenance mismatch")
@@ -201,7 +204,7 @@ for pkg in ("kmod-usb-storage-uas", "block-mount", "blockd", "uboot-envtools"):
     f"Rootfs recovered from final kernel SHA256: {sha(sq)}\n"
     f"Device: {compat}\nRead-only DTB partitions: {len(parts)}\n"
     "OEM runtime: exact 13-file public source closure; separate ext4 namespace hook equals reviewed source.\n"
-    "No known automatic installation/format/legacy overlay paths; flash wrappers and generic mount suppression present.\n"
+    "Explicit unified installer only; no known automatic installation or legacy overlay paths; flash wrappers and generic mount suppression present.\n"
     "LAN2 static management, LAN1 isolated bridge WAN; execution fixture is a separate build stage.\n"
     "LuCI default zh-cn; catalogs zh-cn, zh-tw, ja; English built-in.\n"
     "Newly generated wireless radios: JP; default hotspot disabled.\n"
