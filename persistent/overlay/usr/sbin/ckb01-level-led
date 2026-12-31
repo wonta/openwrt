@@ -1,0 +1,62 @@
+#!/bin/sh
+# Display wireless uplink RSSI on the three blue LEVEL LEDs.
+LED=/sys/class/leds
+
+set_level() {
+    local bars="$1" i path value current
+    for i in 1 2 3; do
+        path="$LED/blue:indicator-$i"
+        [ -w "$path/brightness" ] || continue
+        if [ "$i" -le "$bars" ]; then
+            value="$(cat "$path/max_brightness")"
+        else
+            value=0
+        fi
+        case "$(cat "$path/trigger" 2>/dev/null)" in
+            *"[none]"*) ;;
+            *) echo none > "$path/trigger" ;;
+        esac
+        current="$(cat "$path/brightness")"
+        [ "$current" = "$value" ] || echo "$value" > "$path/brightness"
+    done
+}
+
+signal_level() {
+    local dev rssi best="" preferred
+    preferred="$(ip -4 route show default 2>/dev/null | awk 'NR == 1 { for (i=1;i<NF;i++) if ($i=="dev") { print $(i+1); exit } }')"
+    for dev in $(iw dev 2>/dev/null | awk '$1=="Interface" { dev=$2 } $1=="type" && $2=="managed" { print dev }'); do
+        rssi="$(iw dev "$dev" link 2>/dev/null | awk '$1=="signal:" && $2 ~ /^-[0-9]+$/ { print $2; exit }')"
+        [ -n "$rssi" ] || continue
+        if [ "$dev" = "$preferred" ]; then
+            best="$rssi"
+            break
+        fi
+        if [ -z "$best" ] || [ "$rssi" -gt "$best" ]; then
+            best="$rssi"
+        fi
+    done
+    if [ -z "$best" ]; then
+        echo 0
+    elif [ "$best" -ge -60 ]; then
+        echo 3
+    elif [ "$best" -ge -70 ]; then
+        echo 2
+    else
+        echo 1
+    fi
+}
+
+update_level() {
+    if [ "$(uci -q get system.@system[-1].leds_off)" = 1 ]; then
+        set_level 0
+    else
+        set_level "$(signal_level)"
+    fi
+}
+
+[ "$1" = "--once" ] && { update_level; exit 0; }
+trap 'set_level 0; exit 0' TERM INT
+while :; do
+    update_level
+    sleep 5
+done

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Leave existing per-LED settings unchanged when importing configuration.
+if ! uci -q show system | grep -q "\.sysfs='green:status'$"; then
+    uci batch <<'UCI' || exit 1
+set system.led_status=led
+set system.led_status.name='Status'
+set system.led_status.sysfs='green:status'
+set system.led_status.trigger='default-on'
+UCI
+fi
+if ! uci -q show system | grep -q "\.sysfs='green:wlan'$"; then
+    uci batch <<'UCI' || exit 1
+set system.led_wlan=led
+set system.led_wlan.name='WiFi'
+set system.led_wlan.sysfs='green:wlan'
+set system.led_wlan.trigger='netdev'
+set system.led_wlan.dev='phy0-sta0'
+add_list system.led_wlan.mode='link'
+UCI
+fi
+uci commit system || exit 1
+/etc/init.d/ckb01-level-led enable || exit 1
+/etc/init.d/ckb01-level-led start || exit 1
+exit 0

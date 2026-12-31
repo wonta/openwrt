@@ -154,7 +154,8 @@ for name, item in runtime["files"].items():
     data = run("unsquashfs", "-cat", sq_path, prefix + "/" + name)
     require(len(data) == item["size"] and sha(data) == item["sha256"], "Wrong OEM payload: " + name)
 # Every new command/hook in the embedded rootfs must match the staged source.
-for name in ("lib/functions/ckb01-persist.sh", "lib/functions/ckb01-install.sh", "lib/functions/ckb01-install-fit.sh", "lib/functions/ckb01-install-transaction.sh", "lib/preinit/79_ckb01_persist", "usr/sbin/ckb01-persist"):
+for name in ("lib/functions/ckb01-persist.sh", "lib/functions/ckb01-install.sh", "lib/functions/ckb01-install-fit.sh", "lib/functions/ckb01-install-transaction.sh", "lib/preinit/79_ckb01_persist", "usr/sbin/ckb01-persist",
+             "usr/sbin/ckb01-level-led", "etc/init.d/ckb01-level-led", "etc/uci-defaults/98-ckb01-leds"):
     require(run("unsquashfs", "-cat", sq_path, name) ==
             (repo / "persistent/overlay" / name).read_bytes(), "Persistence code differs: " + name)
 require("usr/sbin/ckb01-hb" in files and "lib/preinit/06_ckb01_hb" in files, "Lost required heartbeat")

@@ -47,6 +47,9 @@ files = {
     "lib/functions/ckb01-install-transaction.sh": False,
     "lib/preinit/79_ckb01_persist": False,
     "usr/sbin/ckb01-persist": True,
+    "usr/sbin/ckb01-level-led": True,
+    "etc/init.d/ckb01-level-led": True,
+    "etc/uci-defaults/98-ckb01-leds": True,
 }
 for rel, executable in files.items():
     src = REPO / "persistent/overlay" / rel
