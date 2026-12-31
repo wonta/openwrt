@@ -7,7 +7,7 @@ P=/mnt/ckb01-persist
 B=/tmp/ckb01-persist-boot
 R=/usr/lib/ckb01-oem/runtime
 HOST=169.254.10.2
-D0= D1= TARGET= SHA= BUILD= LOCKED=0
+D0= D1= TARGET= SHA= BUILD= OVLSECTORS= LOCKED=0
 MSG=/tmp/ckb01-persist.state
 log() { printf '%s\n' "$*" >&2; printf '%s\n' "$*" >"$MSG"; }
 die() { log "$*; RAM only"; return 1; }
@@ -82,9 +82,20 @@ target_clear() {
     done
 }
 find_overlay() {
-    D1="$(get_disk "$TARGET:1" 196608 2>/dev/null)" || return 1
-    [ "$(dd if="$D1" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \t\r\n\v\f')" = 53ef ] || return 1
-    [ "$(dd if="$D1" bs=1 skip=1144 count=16 2>/dev/null | tr -d '\000')" = ckb01-overlay ]
+    local sectors
+    D1=; OVLSECTORS=
+    # A 96 MiB volume is accepted only while the installer is growing it.
+    # New installations use 160 MiB; runtime supports either clean size.
+    for sectors in 327680 196608; do
+        D1="$(get_disk "$TARGET:1" "$sectors" 2>/dev/null)" || continue
+        if [ "$(dd if="$D1" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \t\r\n\v\f')" = 53ef ] &&
+           [ "$(dd if="$D1" bs=1 skip=1144 count=16 2>/dev/null | tr -d '\000')" = ckb01-overlay ]; then
+            OVLSECTORS="$sectors"
+            return 0
+        fi
+    done
+    D1=; OVLSECTORS=
+    return 1
 }
 master_hash() {
     local h rc=0
@@ -129,7 +140,9 @@ PROBE='g=/sys/kernel/config/usb_gadget/g1
 f=$g/functions/mass_storage.0
 c=$g/configs/c.1
 img=/data/ckb01-overlay.img
-[ -f "$img" ] && [ ! -L "$img" ] && [ "$(wc -c < "$img")" = 100663296 ] || exit 10
+[ -f "$img" ] && [ ! -L "$img" ] || exit 10
+bytes=$(wc -c < "$img")
+case "$bytes" in 100663296|167772160) ;; *) exit 10;; esac
 case "$(readlink "$c/f1")" in */mass_storage.0) ;; *) exit 11;; esac
 [ -n "$(cat "$g/UDC")" ] && [ "$(cat "$f/lun.0/file")" = /run/ipqimage.bin ] || exit 11
 current=
@@ -144,7 +157,9 @@ ATTACH='g=/sys/kernel/config/usb_gadget/g1
 f=$g/functions/mass_storage.0
 c=$g/configs/c.1
 img=/data/ckb01-overlay.img
-[ -f "$img" ] && [ ! -L "$img" ] && [ "$(wc -c < "$img")" = 100663296 ] || exit 10
+[ -f "$img" ] && [ ! -L "$img" ] || exit 10
+bytes=$(wc -c < "$img")
+case "$bytes" in 100663296|167772160) ;; *) exit 10;; esac
 case "$(readlink "$c/f1")" in */mass_storage.0) ;; *) exit 11;; esac
 udc=$(cat "$g/UDC")
 [ -n "$udc" ] && [ "$(cat "$f/lun.0/file")" = /run/ipqimage.bin ] || exit 11

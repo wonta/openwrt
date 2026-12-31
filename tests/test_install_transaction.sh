@@ -22,7 +22,7 @@ install_backup() {
 }
 install_prepare_volume() {
     step volume || return 1
-    [ "$branch" != fresh ] || printf 'new 96MiB volume\n' >"$case_dir/new-volume"
+    [ "$branch" != fresh ] || printf 'new 160MiB volume\n' >"$case_dir/new-volume"
 }
 install_prepare_namespace() {
     step namespace || return 1
