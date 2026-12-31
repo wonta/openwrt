@@ -1,9 +1,6 @@
 name: CKB01 unified installation candidate
 
 on:
-  push:
-    branches:
-      - codex/ckb01-fix-storage-preflight
   workflow_dispatch:
     inputs:
       preflight_only:
@@ -24,7 +21,7 @@ concurrency:
 
 jobs:
   preflight:
-    if: github.repository == 'wonta/openwrt' && github.event.repository.private == false && (github.ref_name == github.event.repository.default_branch || (github.event_name == 'push' && github.ref_name == 'codex/ckb01-fix-storage-preflight'))
+    if: github.repository == 'wonta/openwrt' && github.event.repository.private == false && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -167,7 +164,7 @@ jobs:
 
   build:
     needs: preflight
-    if: github.event_name == 'workflow_dispatch' && needs.preflight.result == 'success' && !inputs.preflight_only
+    if: needs.preflight.result == 'success' && !inputs.preflight_only
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     cache-mode: write
