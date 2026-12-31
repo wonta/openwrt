@@ -282,20 +282,17 @@ install_already_active() {
     [ "$rc" = 0 ]
 }
 install_check_capacity() {
-    local free need external
-    # If boot SHA already matches but activation is missing, do not reflash
-    # ambiguously. The explicit activate command remains a recovery action.
+    local free need external new_image
+    # Recheck /data after old OEM copies are archived and removed.
     [ "$IOLDITB" != "$ICANDIDATE" ] || install_fail "same boot image without valid marker; inspect interruption" || return 1
-    need="$((ISIZE / 1024 + 37 * 1024 + 1))"
-    if [ "$IKIND" = absent ]; then
-        [ "$need" -ge 57344 ] || need=57344
-        need="$((need + 98304))"
-    fi
+    need="$((ISIZE / 1024 + 8192))"
     [ "$IFREE" -ge "$need" ] || return 1
     free="$(df -Pk "$IUSB" | awk 'NR==2{print $4}')"
     case "$free" in ''|*[!0-9]*) return 1;; esac
-    external="$((IMBYTES / 1024 + 35000 + 98304 + 8192))"
-    [ "$free" -ge "$external" ] || install_fail "insufficient USB backup capacity"
+    new_image=0
+    [ "$IKIND" = absent ] && new_image=163840
+    external="$((IMBYTES / 1024 + 35000 + IVOLBYTES / 1024 + IOEMITB_BYTES / 1024 + IOEMMASTER_BYTES / 1024 + new_image + 8192))"
+    [ "$free" -ge "$external" ] || install_fail "insufficient USB backup capacity for verified rollback copies"
 }
 install_backup() {
     # New per-install directory; never replace original backups.
@@ -319,15 +316,18 @@ install_backup() {
     [ "$(install_hash "$IBACK/master-and-lun0.img")" = "$IOLD" ] || return 1
     if [ "$IKIND" = existing ]; then
         dd if="$D1" of="$IBACK/overlay-before.img" bs=1M 2>/dev/null || return 1
-        [ "$(wc -c < "$IBACK/overlay-before.img")" = 100663296 ] &&
+        [ "$(wc -c < "$IBACK/overlay-before.img")" = "$IVOLBYTES" ] &&
         [ "$(install_hash "$IBACK/overlay-before.img")" = "$(install_hash "$D1")" ] || return 1
+        IOVERLAY_OLD_HASH="$(install_hash "$IBACK/overlay-before.img")" || return 1
     fi
     (cd "$IBACK" && sha256sum -- *.img original.itb > SHA256SUMS && sha256sum -c SHA256SUMS) || return 1
+    install_archive_oem_backups || return 1
     sync || return 1
     # Claim a remote ephemeral lock only after verified external backup.
-    local cmd='mkdir /tmp/wonta-ckb01-install.lock && printf "%s\n" "'"$ITOKEN"'" >/tmp/wonta-ckb01-install.lock/token'
+    local cmd='mkdir /tmp/wonta-ckb01-install.lock && printf "%s\\n" "'"$ITOKEN"'" >/tmp/wonta-ckb01-install.lock/token'
     install_remote "$cmd" >/dev/null || return 1
     IREMOTELOCK=1
+    install_remove_oem_backups || return 1
 }
 install_checkpoint() {
     [ -d "$IBACK" ] && [ ! -L "$IBACK" ] || return 1
