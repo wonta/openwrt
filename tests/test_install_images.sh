@@ -6,7 +6,7 @@ set -Eeuo pipefail
 controller=$(realpath "$1")
 [[ -f $controller && ! -L $controller ]] || exit 2
 . "$controller"
-for cmd in mkfs.fat fsck.fat mcopy mkfs.ext4 e2fsck sha256sum truncate stat; do
+for cmd in mkfs.fat fsck.fat mcopy mkfs.ext4 e2fsck resize2fs sha256sum truncate stat; do
     command -v "$cmd" >/dev/null || { echo "missing fixture prerequisite: $cmd" >&2; exit 2; }
 done
 root=$(mktemp -d)
@@ -38,6 +38,12 @@ printf 'synthetic old reset marker\n' > "$root/legacy/.reset"
 printf 'synthetic old work\n' > "$root/legacy/work/sentinel"
 mkvol "$root/overlay.seed" "$root/legacy"
 e2fsck -fn "$root/overlay.seed" >/dev/null 2>&1
+# Real regular-file growth fixture for the production 96-to-160 MiB path.
+cp "$root/overlay.seed" "$root/overlay.grow"
+truncate -s 167772160 "$root/overlay.grow"
+resize2fs "$root/overlay.grow" >/dev/null 2>&1
+e2fsck -fn "$root/overlay.grow" >/dev/null 2>&1
+plain "$root/overlay.grow" 167772160 || die 'grown ext4 size mismatch'
 old_raw_sha=$(sha "$root/master.seed")
 old_overlay_sha=$(sha "$root/overlay.seed")
 mark() { printf '%s\n' "$1" >> "$d/calls"; }
@@ -145,4 +151,4 @@ run_case final_readback_fails existing readback 2 new
 run_case final_finish_fails existing finish 2 new
 run_case fresh_success fresh none 0 new
 run_case upgrade_success existing none 0 new
-echo "PASS real 35MiB FAT32 and 96MiB ext4 ordinary-file fixture; production controller, synthetic transport only; no device or mount."
+echo "PASS real 35MiB FAT32 and 96-to-160MiB ext4 ordinary-file fixtures; production transaction controller with synthetic helper stubs; no device or mount."
