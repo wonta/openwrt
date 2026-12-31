@@ -17,7 +17,9 @@
 
    默认无参命令即可安装，不读取 `SHA256SUMS` 或 `version.json`。安装器核查唯一根文件、FIT 结构和内置 build ID/commit/CKB01 与正在运行的只读根版本一致，自行计算整份 ITB 的 SHA，供后续备份、写入、读回与激活一致性使用。该自算 SHA 不是对发行来源的独立认证；PC 可以对照发布 SHA 核验下载的文件。可选 `ckb01-persist install <已独立核对的发行SHA256>` 仅增加明确散列比对，不是必需步骤。
 
-   写入启动分区之前，安装器会把 `/data/ckb01-itb-backups/ipqimage.bin.first` 和唯一的 `master.before` 复制到 U 盘的 `oem-data/`，逐个核对长度和 SHA256，再同步 U 盘。只有副本验证成功后，才删除 `/data` 内这两个原文件。安装器重新读取设备状态和剩余空间，再继续扩容及刷写。\n\n5. 仅成功显示 `INSTALLED_NO_REBOOT` 后断电、拔安装盘、通电。程序已提前为本次候选建立隔离 namespace 和 SHA marker，新版首次内部冷启动即可在条件匹配后进入持久模式，不需要第二次 activate 命令。运行 `ckb01-persist status`，必须显示 PERSISTENT_ACTIVE 以及本次 build ID，核 /mnt/ckb01-persist ext4 RW 和实际八目录 overlay。重新设置管理密码及现场无线网络，再验证 DHCP/LAN、5G回程+AP、实际双向测速、保存及冷启动、24小时。
+   写入启动分区之前，安装器会检查 `/data/ckb01-itb-backups/ipqimage.bin.first` 和唯一的 `master.before`；存在的文件会复制到 U 盘的 `oem-data/`，逐个核对长度和 SHA256，再同步 U 盘。只有副本验证成功后，才删除 `/data` 内对应的原文件。安装器重新读取设备状态和剩余空间，再继续扩容及刷写。
+
+5. 仅成功显示 `INSTALLED_NO_REBOOT` 后断电、拔安装盘、通电。程序已提前为本次候选建立隔离 namespace 和 SHA marker，新版首次内部冷启动即可在条件匹配后进入持久模式，不需要第二次 activate 命令。运行 `ckb01-persist status`，必须显示 PERSISTENT_ACTIVE 以及本次 build ID，核 /mnt/ckb01-persist ext4 RW 和实际八目录 overlay。重新设置管理密码及现场无线网络，再验证 DHCP/LAN、5G回程+AP、实际双向测速、保存及冷启动、24小时。
 
 普通开机没有安装动作，即使插盘也不会在本候选中自动执行安装。已处于当前有效持久模式或同一 SHA+marker 的重复安装不会再写启动卷；不自动卸载活动层。
 
@@ -29,7 +31,7 @@
 - 已有有效的96MiB、匹配同 SCSI、label ckb01-overlay 且健康清洁的卷：先将完整原卷备份到 U 盘，再把 backing 文件扩至160MiB，并用 resize2fs 扩大 ext4。原卷内容不格式化、不覆盖旧 upper/work/.reset/.ckb01-release。已有160MiB卷只读检查和备份后继续使用。只用新版本独立目录 `wonta-persistent/v1/<build-id>/upper/<dir>` 与 work。新 namespace 不导入旧程序/内核、密码、密钥或不明网络设置。
 - 新候选激活标记指向候选实际发行 SHA；在旧启动卷仍不同的期间不能使当前 marker 生效。新卷或 namespace 建立失败，禁止继续提交。空间按删除备份后的实际 /data 可用容量核查。新建160MiB卷前，必须能容纳完整新卷、候选 ITB 和余量。已有96MiB卷扩展失败时，安装器尝试从 U 盘恢复原96MiB卷。外部盘必须容纳原ITB、完整原 master/LUN0、原卷副本（若存在）、两份原厂备份和余量。
 
-先将当前 ITB、完整 master/LUN0（已核二者字节一致）、有则完整清洁未挂载 ext4 卷，以及两份已验证的原厂备份，保存至外部盘中新建且唯一的 backup-unified 目录，逐文件读回 SHA 并 sync，才允许删除 /data 中的原厂备份。设备的 USB 备份不覆盖。外盘备份可能包含私有信息，只在用户控制的盘上保存，不能公开上传。设备内部只保留本次旧 master 的65字节 SHA marker；完整 master/LUN0 备份留在 U 盘。
+先将当前 ITB、完整 master/LUN0（已核二者字节一致）、有则完整清洁未挂载 ext4 卷，以及已存在的原厂备份，保存至外部盘中新建且唯一的 backup-unified 目录，逐文件读回 SHA 并 sync，才允许删除 /data 中的原厂备份。设备的 USB 备份不覆盖。外盘备份可能包含私有信息，只在用户控制的盘上保存，不能公开上传。设备内部只保留本次旧 master 的65字节 SHA marker；完整 master/LUN0 备份留在 U 盘。
 
 ## 失败处理
 
