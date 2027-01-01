@@ -67,3 +67,33 @@ lines = [line for line in cfg.read_text().splitlines()
          if not any(line.startswith(k + "=") or line == "# " + k + " is not set" for k in keys)]
 put(cfg, "\n".join(lines) + "\n" + fragment)
 print("Prepared distinct persistent candidate: old ext4 retained, explicit activation required")
+
+# Patch the pinned template before LuCI compiles it.
+header = OW / "feeds/luci/themes/luci-theme-bootstrap/ucode/template/themes/bootstrap/header.ut"
+template = header.read_text()
+anchor = "\tconst darkpref"
+template = replace_once(template, anchor, "\t// CKB01: the root stays in RAM; settings live on a separate ext4 overlay.\n\tconst ckbfs = require('fs');\n\tconst active = trim(ckbfs.readfile('/tmp/ckb01-persist.state') || '');\n\tconst mounts = ckbfs.readfile('/proc/mounts') || '';\n\tconst saved = boardinfo.board_name == 'oppo,ckb01' &&\n\t\tindex(active, 'PERSISTENT_ACTIVE ') == 0 &&\n\t\tindex(mounts, ' /mnt/ckb01-persist ext4 rw,') >= 0 &&\n\t\tindex(mounts, 'ckb01-etc /etc overlay rw,') >= 0 &&\n\t\tindex(mounts, 'upperdir=/mnt/ckb01-persist/wonta-persistent/v1/' + substr(active, 18) + '/upper/etc,') >= 0;\n" + anchor)
+put(header, replace_once(template, 'boardinfo.rootfs_type == "initramfs"',
+                         'boardinfo.rootfs_type == "initramfs" && !saved'))
+put(OVERLAY / "etc/uci-defaults/99-ckb01-ipv6", """#!/bin/sh
+(
+set -e
+if uci -q get network.wan6 >/dev/null; then exit 0; fi
+uci set network.wan6=interface
+uci set network.wan6.device=@wwan
+uci set network.wan6.proto=dhcpv6
+uci set network.wan6.reqaddress=try
+uci set network.wan6.reqprefix=auto
+uci commit network
+uci set dhcp.wan6=dhcp
+uci set dhcp.wan6.interface=wan6
+uci set dhcp.wan6.master=1
+uci set dhcp.wan6.ra=hybrid
+uci set dhcp.wan6.ndp=hybrid
+uci set dhcp.wan6.dhcpv6=hybrid
+uci set dhcp.lan.ra=hybrid
+uci set dhcp.lan.ndp=hybrid
+uci set dhcp.lan.dhcpv6=hybrid
+uci commit dhcp
+)
+""", True)
