@@ -1,6 +1,7 @@
 name: CKB01 unified installation candidate
 
 on:
+  # Build the integrated IPv6 overview and USB installation fixes.
   push:
     branches: [main]
     paths: [".github/workflows/ckb01-persistent.yml"]
