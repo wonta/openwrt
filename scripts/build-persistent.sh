@@ -158,6 +158,7 @@ python3 "$ROOT/scripts/preserve_verified_fit.py" stage "${FINAL[0]}" "$AUDIT/per
 unsquashfs -no-progress -no-xattrs -excludes -d "$AUDIT/dhcp-rootfs" "$AUDIT/verified-rootfs.squashfs" dev
 # Check the actual payload, including the compiled LuCI template.
 payload="$AUDIT/dhcp-rootfs"
+grep -aFq 'ckb01-host-hints' "$payload/www/luci-static/resources/view/status/include/40_dhcp.js"
 grep -aFq 'ckb01-etc /etc overlay rw,' "$payload/usr/share/ucode/luci/template/themes/bootstrap/header.ut"
 grep -Fq 'network.wan6.reqprefix=auto' "$payload/etc/uci-defaults/99-ckb01-ipv6"
 grep -Fq 'dhcp.lan.ra=hybrid' "$payload/etc/uci-defaults/99-ckb01-ipv6"
