@@ -66,6 +66,10 @@ test_install_storage() (
         find_overlay
     }
     cleanup() { :; }
+    # Synthetic USB transport. Keep production backup hash verification intact.
+    umount() { [ "$1" = "$IUSB" ] && [ "$IUSBMOUNT" = 1 ]; }
+    install_usb() { [ "$IUSBMOUNT" = 0 ] || return 1; IUSBMOUNT=1; }
+    mount() { [ "$1" = -o ] && [ "$3" = "$IUSB" ] && [ "$IUSBMOUNT" = 1 ]; }
     init_case() {
         X="$root/$1"
         mkdir -p "$X/data" "$X/usb" "$X/oem" "$X/run" "$X/lock" \
@@ -84,7 +88,11 @@ test_install_storage() (
         IINPUT="$X/candidate.itb"; printf 'synthetic candidate' >"$IINPUT"
         ISIZE="$(wc -c <"$IINPUT")"; ICANDIDATE="$(install_hash "$IINPUT")"
         TEST_FREE=400000; IREMOTELOCK=1; IAMBIGUOUS=0; IOVERLAY_GROWN=0
-        IBOOTCOMMITTED=0; IUSBMOUNT=0; IOEMARCHIVED=0; IOEMREMOVED=0
+        IUSB="$IBACK"
+        cp "$X/oem/ipqimage.bin" "$IBACK/master-and-lun0.img"
+        printf 'fixture original' > "$IBACK/original.itb"
+        IOLDITB="$(install_hash "$IBACK/original.itb")"
+        IBOOTCOMMITTED=0; IUSBMOUNT=1; IOEMARCHIVED=0; IOEMREMOVED=0
         install_read_probe
         [ "$IKIND" = absent ] && [ "$IVOLBYTES" = 0 ]
     }
