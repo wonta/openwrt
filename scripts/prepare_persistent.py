@@ -97,3 +97,47 @@ uci set dhcp.lan.dhcpv6=hybrid
 uci commit dhcp
 )
 """, True)
+
+# Keep the two stock tables. Observations never become DHCP leases.
+luci = OW / "feeds/luci"
+view = luci / "modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/40_dhcp.js"
+source = view.read_text()
+source = replace_once(source, "network.fetchFingerprints(),", "network.fetchFingerprints(),\n\t\t\tL.resolveDefault(network.fetchHostHints(), {}),")
+source = replace_once(source, "host_hints, ufp_list])", "host_hints, ufp_list, raw])")
+source = replace_once(source, "host_hints, ufp_list);", "host_hints, ufp_list, raw);")
+source = replace_once(source, "renderLeases(leaseinfo, hosts, macaddr)", "renderLeases(leaseinfo, hosts, macaddr, raw)")
+source = replace_once(source, "\t\tif (leases4.length == 0 && leases6.length == 0)", r"""		const known = new Set();
+		const key = addr => validation.parseIPv6(String(addr).split('/')[0])?.join(':');
+		for (const lease of leases6)
+			for (const addr of L.toArray(lease.ip6addrs ?? lease.ip6addr))
+				known.add(key(addr));
+
+		const detected = [];
+		for (const [mac, hint] of Object.entries(raw || {})) {
+			const addresses = [];
+			for (const entry of L.toArray(hint?.ip6addrs ?? hint?.ipv6)) {
+				const addr = String(entry).split('/')[0];
+				const id = key(addr);
+				if (!id || known.has(id) || !/^(?:[23][0-9a-f]{3}|f[cd][0-9a-f]{2}):/i.test(addr))
+					continue;
+				known.add(id);
+				addresses.push(E('div', {}, document.createTextNode(addr)));
+			}
+			if (addresses.length)
+				detected.push([
+					...(dhcptools.odhcpdServesDHCPv6() ? ['-'] : []),
+					document.createTextNode(hint.name || mac), E('div', { 'data-source': 'ckb01-host-hints' }, addresses),
+					'-', '-', ...(L.hasViewPermission() ? [''] : [])
+				]);
+		}
+		if (!detected.length && leases4.length == 0 && leases6.length == 0)""")
+source = replace_once(source, "if (dhcptools.odhcpdServesDHCPv6())", "if (detected.length || dhcptools.odhcpdServesDHCPv6())")
+source = replace_once(source, "}),\n\t\t\t\tE('em', _('No self-generated", "}).concat(detected),\n\t\t\t\tE('em', _('No self-generated")
+put(view, source)
+
+# Rotate the compiled LuCI asset query even when rebuilding the same feed.
+mk = luci / "luci.mk"
+rule = '?v=$(if $(PKG_VERSION),$(PKG_VERSION),$(PKG_SRC_VERSION))'
+data = mk.read_text()
+need(data.count(rule) == 2, "LuCI asset rules changed")
+put(mk, data.replace(rule, rule + "-ckb01v2"))
