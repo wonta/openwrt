@@ -156,6 +156,12 @@ python3 "$ROOT/scripts/preserve_verified_fit.py" stage "${FINAL[0]}" "$AUDIT/per
 # Execute the actual shipped target scripts in disposable copies. Exclude
 # /dev from extraction; the fixture creates only its own synthetic /dev/null.
 unsquashfs -no-progress -no-xattrs -excludes -d "$AUDIT/dhcp-rootfs" "$AUDIT/verified-rootfs.squashfs" dev
+# Check the actual payload, including the compiled LuCI template.
+payload="$AUDIT/dhcp-rootfs"
+grep -aFq 'ckb01-etc /etc overlay rw,' "$payload/usr/share/ucode/luci/template/themes/bootstrap/header.ut"
+grep -Fq 'network.wan6.reqprefix=auto' "$payload/etc/uci-defaults/99-ckb01-ipv6"
+grep -Fq 'dhcp.lan.ra=hybrid' "$payload/etc/uci-defaults/99-ckb01-ipv6"
+cmp "$ROOT/persistent/overlay/lib/functions/ckb01-install.sh" "$payload/lib/functions/ckb01-install.sh"
 python3 "$ROOT/scripts/verify_network_boot.py" "$AUDIT/dhcp-rootfs" --original-board "$AUDIT/02_network.before" --verify-runtime | tee "$AUDIT/dhcp-execution.txt"
 cat "$AUDIT/dhcp-execution.txt" >> "$AUDIT/persistent-audit.txt"
 python3 "$ROOT/scripts/verify_install_runtime.py" "$AUDIT/dhcp-rootfs" --actual-fit "${FINAL[0]}" 2>&1 | tee "$AUDIT/installer-execution.txt"
