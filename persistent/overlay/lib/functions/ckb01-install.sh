@@ -13,6 +13,9 @@ install_message() { printf '%s\n' "$*" >&2; }
 install_fail() { install_message "INSTALL STOPPED: $*"; return 1; }
 install_hash() { sha256sum "$1" | awk '{print $1}'; }
 install_cleanup() {
+    if [ "$IUSBMOUNT" = 0 ] && [ "$IREMOTELOCK" = 1 ] && [ "$IBOOTCOMMITTED" = 0 ] && [ "$IAMBIGUOUS" = 0 ]; then
+        install_reopen_backup || IAMBIGUOUS=1
+    fi
     # Before a verified boot-volume commit, restore OEM copies from the USB.
     # If any remote state is ambiguous, keep the USB backups untouched.
     if [ "$IOVERLAY_GROWN" = 1 ] && [ "$IBOOTCOMMITTED" = 0 ] && [ "$IAMBIGUOUS" = 0 ]; then
@@ -398,7 +401,11 @@ install_ext4_size() {
     [ "$hi" = 0 ] && [ "$blocks" = "$((expected / (1024 << log)))" ]
 }
 install_resize_overlay() {
-    resize2fs "$1" >/dev/null 2>&1 &&
+    # Replay a pending journal on the offline, backed-up grown filesystem only.
+    local rc=0
+    e2fsck -fp "$1" || rc=$?
+    case "$rc" in 0|1) ;; *) return 1;; esac
+    resize2fs "$1" &&
     e2fsck -fn "$1" >/dev/null 2>&1 &&
     install_ext4_size "$1" 167772160
 }
@@ -416,6 +423,26 @@ install_refresh_grown_capacity() {
     IFREE="$free"; IVOLBYTES=167772160
     [ "$IFREE" -ge "$((ISIZE / 1024 + 8192))" ]
 }
+install_reopen_backup() {
+    local tries=0
+    while ! install_usb; do
+        tries=$((tries+1))
+        [ "$tries" -lt 30 ] || return 1
+        sleep 1
+    done
+    [ -d "$IBACK" ] && [ ! -L "$IBACK" ] &&
+    [ "$(install_hash "$IINPUT")" = "$ICANDIDATE" ] &&
+    [ "$(install_hash "$IBACK/overlay-before.img")" = "$IOVERLAY_OLD_HASH" ] &&
+    [ "$(install_hash "$IBACK/master-and-lun0.img")" = "$IOLD" ] &&
+    [ "$(install_hash "$IBACK/original.itb")" = "$IOLDITB" ] || return 1
+    if [ "$IOEMITB_BYTES" != 0 ]; then
+        [ "$(install_hash "$IBACK/oem-data/ipqimage.bin.first")" = "$IOEMITB_SHA" ] || return 1
+    fi
+    if [ "$IOEMMASTER_BYTES" != 0 ]; then
+        [ "$(install_hash "$IBACK/oem-data/master.before")" = "$IOEMMASTER_SHA" ] || return 1
+    fi
+    mount -o remount,rw,nosuid,nodev,noexec "$IUSB"
+}
 install_expand_existing_volume() {
     local cmd
     [ "$IKIND" = existing ] || return 1
@@ -427,6 +454,9 @@ install_expand_existing_volume() {
     e2fsck -fn "$D1" >/dev/null 2>&1 || return 1
     cmd='mkdir "'"$IREMOTE"'" && printf "%s\\n" "'"$ITOKEN"'" >"'"$IREMOTE"'/transaction.token"'
     install_owned_remote "$cmd" >/dev/null || return 1
+    # Modem re-enumeration can also reset the external USB controller.
+    sync && umount "$IUSB" || return 1
+    IUSBMOUNT=0
     cmd='set -e
 img=/data/ckb01-overlay.img
 g=/sys/kernel/config/usb_gadget/g1
@@ -467,6 +497,7 @@ sync || exit 11'
     # from here can attempt verified restoration of the exact old USB image.
     IOVERLAY_GROWN=1
     install_wait_disk && find_overlay && target_clear || return 1
+    install_reopen_backup || { IAMBIGUOUS=1; install_fail "reconnect original verified backup USB; do not reboot"; return 1; }
     [ "$OVLSECTORS" = 327680 ] || return 1
     install_resize_overlay "$D1" || return 1
     install_refresh_grown_capacity
